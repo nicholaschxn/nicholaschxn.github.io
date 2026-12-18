@@ -1,0 +1,44 @@
+# ---- edit these ----
+title: Nicholas Chin
+description: math and cs @ uchicago
+url: "https://nicholaschxn.github.io"
+baseurl: ""
+
+# GitHub / LinkedIn / email icons shown in the menu row (leave blank to hide)
+github: nicholaschxn
+linkedin: nicholasmchin
+email:
+
+# top navigation: add a line here to add a page to the menu
+nav:
+  - title: Home
+    url: /
+  - title: Projects
+    url: /projects/
+
+# ---- you shouldn't need to touch anything below ----
+markdown: kramdown
+kramdown:
+  math_engine: null   # leave $...$ for MathJax
+
+collections:
+  projects:
+    output: true
+    permalink: /projects/:name/
+
+defaults:
+  - scope: { path: "" }
+    values: { layout: default }
+  - scope: { path: "", type: projects }
+    values: { layout: post }
+
+plugins:
+  - jekyll-seo-tag
+
+exclude:
+  - README.md
+  - Gemfile
+  - Gemfile.lock
+  - .claude
+  - .impeccable
+  - PRODUCT.md

@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% if page.title %}{{ page.title }} · {% endif %}{{ site.title }}</title>
+  {% seo title=false %}
+  {% include favicon.html %}
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Redaction:wght@400;700&family=EB+Garamond:wght@400;500;600&display=swap">
+  <!-- start fetching the title font right away, so your name doesn't blink while it loads -->
+  <link rel="preload" href="{{ '/assets/fonts/gyahegi.woff2' | relative_url }}" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="{{ '/assets/css/style.css' | relative_url }}?v={{ site.time | date: '%s' }}">
+  <!-- don't show the page until the background has drawn its first frame (avoids a white flash between pages) -->
+  <link rel="expect" href="#ascii-ready" blocking="render">
+  {%- comment -%} MathJax is big, so it only loads on pages that contain math ($...$ or \( \)), or that set `math: true` in their front matter. {%- endcomment -%}
+  {%- if page.math or content contains '$' or content contains '\(' %}
+  <script>
+    window.MathJax = { tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], processEscapes: true } };
+  </script>
+  <script async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-chtml.js"></script>
+  {%- endif %}
+</head>
+<body>
+  <header class="site-header">
+    <div class="site-title">{{ site.title }}</div>
+    {% include nav.html %}
+  </header>
+
+  <main class="content">
+    {{ content }}
+  </main>
+
+
+  <script src="{{ '/assets/js/field-background.js' | relative_url }}?v={{ site.time | date: '%s' }}"></script>
+  <div id="ascii-ready" hidden></div>
+</body>
+</html>

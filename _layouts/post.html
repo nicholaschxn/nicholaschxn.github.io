@@ -1,0 +1,8 @@
+---
+layout: default
+---
+<article class="post" data-ascii-light>
+  <h2 class="post-title">{{ page.title }}</h2>
+  {% if page.date %}<p class="post-date">{{ page.date | date: '%B %-d, %Y' }}</p>{% endif %}
+  {{ content }}
+</article>

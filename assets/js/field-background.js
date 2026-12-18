@@ -1,0 +1,662 @@
+// ASCII zinnia hillside — animated website background.
+// Drop <script src="field-background.js"></script> into any page. It adds a fixed full-window
+// canvas behind everything (or uses an existing <canvas id="ascii-bg">).
+(() => {
+"use strict";
+// ================================================================ settings
+const FONT_SIZE = 10, FPS = 24, ROWS = 150;
+const FONT = `bold ${FONT_SIZE}px Menlo, Consolas, "DejaVu Sans Mono", "Courier New", monospace`;
+const settings = {
+  wind: 1.0,     // how hard the field sways
+  clouds: 1.0,   // how fast the clouds drift and churn
+  bg: "#fdfdfd",  // colour behind the glyphs; light or dark both work (e.g. "#000")
+  skyHue: -10,   // degrees to rotate the sky colour: negative = more cyan/teal, positive = more violet
+  skySat: 1.5,   // sky saturation multiplier (1 = as sampled from the photo)
+  grassHue: 15,  // leaves/grass: negative = yellower, positive = bluer
+  grassSat: 2,
+  flowerHue: 0,  // petals: negative = toward magenta/purple, positive = toward red/orange
+  flowerSat: 1.5,
+  paper: 0,      // how much of the colour the backdrop carries (0 = plain bg, glyphs only)
+  glow: 0,     // bloom strength (0 = off)
+  flicker: 4,    // frames between glyph reshuffles (higher = calmer)
+  skyFlicker: 24, // frames each sky glyph holds before changing (higher = calmer, 0 = still)
+  skyGroups: 4,   // timing groups: 0 = every cell on its own clock, 1 = whole sky in sync, 4 = four random groups, ...
+  bright: 1.0,   // overall brightness multiplier (lower it if text on top is hard to read)
+  lightShape: "letters", // "letters" = clear only the cells right around each letter's ink; "box" = pale rectangle behind lightSelector elements
+  letterSelector: ".site-header, .content",  // ("letters") text inside these clears the field around it
+  letterPad: 2,       // ("letters") px around each letter's ink that also gets cleared
+  lightSelector: "[data-ascii-light]",  // ("box") elements whose area gets lighter, sparser glyphs behind them
+  lightAmount: 0.65,  // how much paler glyphs get around the text (0 = same colour, 1 = background colour, i.e. blank)
+  lightGroundOnly: true, // only lighten over the grass and flowers; text over the sky is left alone
+  edgeNoise: 8,       // px past the pale area where cells randomly flicker pale, so the edge looks ragged (0 = crisp edge)
+  edgeChance: 0.45,   // share of those edge cells that are pale at any moment
+  edgeAmount: 0.5,    // how pale a flickering edge cell gets, relative to lightAmount
+  edgeFlicker: 6,     // frames between edge reshuffles (higher = calmer)
+  lightLevel: 3,      // densest glyph allowed there: 1 = only . ' `   2 = also : ; , - ~   3 = also ! / | ( ) ...
+  lightPad: 24,       // ("box") extra px around those elements that also gets the lighter glyphs
+  introPaths: ["/", "/index.html"],  // fade-in plays when a visit starts on one of these pages, or when one is refreshed (not when clicking between pages)
+};
+window.asciiField = settings;                               // tweak live from the console
+const REDUCED = matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+const BUCKETS = [" ", ".'`", ":;,-~", "!/\\|()[]{}<>?+=", "tfjrxnuvczil", "XYUJCLQ0OZmwqpdbkhao", "#MW&8%B", "@$"];
+const LEVELS = [0.06, 0.15, 0.30, 0.45, 0.60, 0.75, 0.90];
+
+// ================================================================ colors (sampled from the photo)
+const hex = (h) => [parseInt(h.slice(1, 3), 16) / 255, parseInt(h.slice(3, 5), 16) / 255, parseInt(h.slice(5, 7), 16) / 255];
+// sky sampled from the clear parts of the photo (top-left, top-right, middle, near the hill)
+const SKY_ZEN_L = hex("#7aacd1"), SKY_ZEN_R = hex("#4e8dbd"), SKY_MID = hex("#93c4e3"), SKY_HOR = hex("#bcdeef");
+const CLOUD = hex("#f5f8f8"), CLOUD_UNDER = hex("#c9d8e0"), HAZE = hex("#e2eff4");
+// ground sampled from the in-focus middle of the photo (leaf shadows -> highlights, petal hue clusters)
+const SOIL_D = hex("#081e0c"), SOIL_L = hex("#2f4d2d");
+const LEAF_D = hex("#112e15"), LEAF_M = hex("#2f4d2d"), LEAF_L = hex("#4a6a3e");
+const STEM = hex("#38552f"), TREE = hex("#4f7a4c"), FAR_HAZE = hex("#a85a72");
+const FLORET = hex("#d08c26"), FLORET_O = hex("#ac6418"), DISK = hex("#4a1c12");
+const PETALS = [                                            // [color, share of flowers in the photo]
+  [hex("#b64f6f"), 0.38],   // rose (the most common)
+  [hex("#c65963"), 0.16],   // coral-red
+  [hex("#b46b35"), 0.12],   // orange
+  [hex("#c46c56"), 0.10],   // salmon
+  [hex("#a54c7f"), 0.10],   // raspberry
+  [hex("#a84b8d"), 0.08],   // magenta-purple
+  [hex("#d98aa6"), 0.06],   // pale pink (foreground right; too pale for the sampler, eyeballed)
+];
+
+// ================================================================ math
+const TAU = Math.PI * 2;
+const clamp = (x, lo = 0, hi = 1) => (x < lo ? lo : x > hi ? hi : x);
+function smoothstep(a, b, x) { const t = clamp((x - a) / (b - a)); return t * t * (3 - 2 * t); }
+const mix = (a, b, k) => { k = clamp(k); return [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k]; };
+const mul = (a, s) => [a[0] * s, a[1] * s, a[2] * s];
+function hash3(a, b, c) {
+  let h = (Math.imul(a, 73856093) ^ Math.imul(b, 19349663) ^ Math.imul(c, 83492791)) >>> 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177) >>> 0;
+  return (h ^ (h >>> 16)) >>> 0;
+}
+function mulberry32(seed) {
+  return () => {
+    seed |= 0; seed = (seed + 0x6D2B79F5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const LAT = new Float32Array(65536);                         // value-noise lattice
+{ const rr = mulberry32(7); for (let i = 0; i < LAT.length; i++) LAT[i] = rr(); }
+function vn(x, y) {
+  const xi = Math.floor(x), yi = Math.floor(y);
+  let xf = x - xi, yf = y - yi;
+  xf = xf * xf * (3 - 2 * xf); yf = yf * yf * (3 - 2 * yf);
+  const x0 = xi & 255, x1 = (xi + 1) & 255, y0 = (yi & 255) << 8, y1 = ((yi + 1) & 255) << 8;
+  const a = LAT[y0 | x0], b = LAT[y0 | x1], c = LAT[y1 | x0], d = LAT[y1 | x1];
+  return a + (b - a) * xf + (c - a + (a - b + d - c) * xf) * yf;
+}
+function fbm(x, y, oct) {
+  let s = 0, amp = 0.5, n = 0;
+  for (let k = 0; k < oct; k++) { s += amp * vn(x, y); n += amp; x = x * 2.03 + 17.1; y = y * 2.03 + 9.7; amp *= 0.5; }
+  return s / n;
+}
+
+// ================================================================ glyph metrics
+const probe = document.createElement("canvas").getContext("2d");
+probe.font = FONT;
+const CW = Math.max(1, Math.round(probe.measureText("M").width)), CH = FONT_SIZE;   // tight rows = more ink per cell = truer colours
+const ASPECT = CW / CH;                                      // cell width in row units
+const colsFor = () => Math.round(clamp(ROWS / ASPECT * innerWidth / Math.max(1, innerHeight), 120, 720));
+
+const CHARS = BUCKETS.join(""), START = [], COUNT = BUCKETS.map((b) => b.length);
+BUCKETS.reduce((s, b, k) => { START[k] = s; return s + b.length; }, 0);
+const MASKS = [...CHARS].map((ch) => {
+  const g = document.createElement("canvas"); g.width = CW; g.height = CH;
+  const gx = g.getContext("2d");
+  gx.font = FONT; gx.textBaseline = "top"; gx.fillStyle = "#fff"; gx.fillText(ch, 0, 0);
+  const d = gx.getImageData(0, 0, CW, CH).data, m = new Uint8Array(CW * CH);
+  for (let k = 0; k < m.length; k++) m[k] = d[k * 4 + 3];
+  return m;
+});
+// how much of its cell each bucket's glyphs actually ink (0..1) — used to correct colours
+const BCOV = BUCKETS.map((b, k) => {
+  let sum = 0;
+  for (let q = 0; q < b.length; q++) for (const v of MASKS[START[k] + q]) sum += v;
+  return sum / 255 / (CW * CH * b.length);
+});
+
+// ================================================================ canvas
+let view = document.getElementById("ascii-bg");
+if (!view) {
+  view = document.createElement("canvas"); view.id = "ascii-bg";
+  document.body.prepend(view);
+}
+view.setAttribute("aria-hidden", "true");
+Object.assign(view.style, {
+  position: "fixed", inset: "0", width: "100vw", height: "100vh", display: "block",
+  objectFit: "cover", zIndex: "-1", pointerEvents: "none",
+});
+view.style.height = "100dvh";
+// a z-index:-1 canvas sits under <body>'s own background, so keep body transparent and paint <html> instead
+document.body.style.background = "transparent";
+const ctx = view.getContext("2d");
+
+// ================================================================ state (rebuilt on resize)
+let COLS, N, WU, Xc, HOR, DEPTH, lum, rgb;
+let skyBase, skyLum, bandW, bandK, bandTx, bandTy, cumW;
+let gL, gRGB, gA, isSky, FADE = 0;
+let W, H, ascii, actx, img, px32, glows, paperCv, pctx, pimg, ppx;
+
+// sweeping cirrus strands, in (fraction of width, fraction of height)
+const WISPS = [
+  { p: [[0.20, 0.42], [0.46, 0.36], [0.55, 0.08]], w: 0.075, k: 1.00 },  // main plume rising off the hill
+  { p: [[0.30, 0.44], [0.50, 0.34], [0.67, 0.20]], w: 0.040, k: 0.75 },
+  { p: [[0.41, 0.33], [0.32, 0.25], [0.19, 0.22]], w: 0.035, k: 0.60 },  // feathers fanning up-left
+  { p: [[0.47, 0.23], [0.38, 0.15], [0.27, 0.08]], w: 0.030, k: 0.50 },
+  { p: [[0.00, 0.33], [0.12, 0.29], [0.27, 0.37]], w: 0.050, k: 0.75 },  // low streaks over the crest
+  { p: [[0.00, 0.10], [0.18, 0.04], [0.40, 0.11]], w: 0.070, k: 0.45 },  // soft veil top-left
+  { p: [[0.58, 0.52], [0.76, 0.47], [0.92, 0.49]], w: 0.035, k: 0.55 },  // haze band near right horizon
+];
+// puffy cumulus at the right edge: [dx, dy, radius] in height units
+const PUFFS = [[0, 0, 0.065], [-0.075, 0.018, 0.045], [0.06, -0.025, 0.06], [-0.03, -0.035, 0.05], [0.11, 0.01, 0.05], [-0.13, 0.03, 0.03]];
+
+// hill line as a fraction of screen height: crest at the left, rolling down to the right.
+// Highest point stays below 2/3 so the ground never takes more than the bottom third.
+const horizonAt = (nx) => 0.68 + 0.15 * Math.pow(nx, 1.4);
+// cloud shapes below were laid out against an older, higher hill; slide them down so they keep
+// the same position relative to the hill
+const skyY = (nx, y) => {                      // low points move with the hill, high ones only partly
+  const oldH = 0.41 + 0.25 * Math.pow(clamp(nx), 1.4);
+  return y + (horizonAt(nx) - oldH) * Math.sqrt(clamp(y / oldH));
+};
+
+function setup() {
+  COLS = colsFor(); N = COLS * ROWS; WU = COLS * ASPECT;
+  Xc = new Float32Array(COLS);
+  for (let c = 0; c < COLS; c++) Xc[c] = (c + 0.5) * ASPECT;
+  lum = new Float32Array(N); rgb = new Float32Array(N * 3); isSky = new Uint8Array(N);
+
+  // ---- hill line: high on the left, rolling down to the right
+  HOR = new Float32Array(COLS); DEPTH = new Float32Array(N);
+  for (let c = 0; c < COLS; c++) {
+    const nx = c / COLS;
+    HOR[c] = ROWS * horizonAt(nx) + 2.2 * (fbm(Xc[c] * 0.03, 3.3, 3) - 0.5);
+  }
+  for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++)
+    DEPTH[r * COLS + c] = clamp((r + 0.5 - HOR[c]) / (ROWS - HOR[c]));
+
+  buildSky();
+  buildGround();
+
+  W = COLS * CW; H = ROWS * CH;
+  view.width = W; view.height = H;
+  ascii = document.createElement("canvas"); ascii.width = W; ascii.height = H;
+  actx = ascii.getContext("2d");
+  img = actx.createImageData(W, H); px32 = new Uint32Array(img.data.buffer);
+  paperCv = document.createElement("canvas"); paperCv.width = COLS; paperCv.height = ROWS;
+  pctx = paperCv.getContext("2d"); pimg = pctx.createImageData(COLS, ROWS); ppx = pimg.data;
+  glows = [2, 4, 8].map((s) => { const g = document.createElement("canvas"); g.width = Math.ceil(W / s); g.height = Math.ceil(H / s); return g; });
+}
+
+// ================================================================ sky (static part)
+function buildSky() {
+  skyBase = new Float32Array(N * 3); skyLum = new Float32Array(N);
+  bandW = new Float32Array(N); bandK = new Float32Array(N); bandTx = new Float32Array(N); bandTy = new Float32Array(N);
+  cumW = new Float32Array(N);
+  const sx = WU / ROWS;                                        // width in height units
+  const wisps = WISPS.map((w) => {                              // sample each bezier into a polyline
+    const pts = [];
+    for (let k = 0; k <= 40; k++) {
+      const u = k / 40, a = (1 - u) * (1 - u), b = 2 * u * (1 - u), d = u * u;
+      const nx = a * w.p[0][0] + b * w.p[1][0] + d * w.p[2][0];
+      pts.push([nx * sx, skyY(nx, a * w.p[0][1] + b * w.p[1][1] + d * w.p[2][1])]);
+    }
+    return { pts, w: w.w * 1.3, k: w.k };
+  });
+  const cu = [sx - 0.13, skyY(1, 0.50)];
+  for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
+    const i = r * COLS + c;
+    if (r > HOR[c] + 6) continue;
+    const t = clamp((r + 0.5) / HOR[c]), nx = c / COLS;
+    const zen = mix(SKY_ZEN_L, SKY_ZEN_R, Math.pow(nx, 0.8));
+    const col = t < 0.6 ? mix(zen, SKY_MID, t / 0.6) : mix(SKY_MID, SKY_HOR, (t - 0.6) / 0.4);
+    skyBase.set(col, i * 3);
+    skyLum[i] = 0.5 + 0.1 * t;
+
+    const ux = Xc[c] / ROWS, uy = (r + 0.5) / ROWS;
+    let bw = 0, bk = 0, tx = 1, ty = 0;
+    for (const w of wisps) {
+      let best = 1e9, bj = 0;
+      for (let j = 0; j < w.pts.length; j++) {
+        const dx = ux - w.pts[j][0], dy = uy - w.pts[j][1], d2 = dx * dx + dy * dy;
+        if (d2 < best) { best = d2; bj = j; }
+      }
+      const ragged = 0.7 + 0.6 * fbm(ux * 9 + w.k * 5, uy * 9, 3);
+      const g = Math.exp(-best / (w.w * w.w * ragged * ragged));
+      if (g > bw) {
+        bw = g; bk = w.k;
+        const a = w.pts[Math.max(0, bj - 1)], b = w.pts[Math.min(w.pts.length - 1, bj + 1)];
+        const L = Math.hypot(b[0] - a[0], b[1] - a[1]) + 1e-9;
+        tx = (b[0] - a[0]) / L; ty = (b[1] - a[1]) / L;
+      }
+    }
+    bandW[i] = bw; bandK[i] = bk; bandTx[i] = tx; bandTy[i] = ty;
+
+    let m = -1;
+    for (const [dx, dy, rad] of PUFFS) m = Math.max(m, 1 - Math.hypot(ux - cu[0] - dx * 1.3, (uy - cu[1] - dy * 1.3) * 1.25) / (rad * 1.3));
+    cumW[i] = m;
+  }
+}
+
+// ================================================================ ground (static, pre-rendered)
+// kind: 1 = leaves/grass/stems, 2 = petals, 3 = flower centres (lets grass and flowers be tinted separately)
+function gset(i, l, col, kind = 1) {
+  if (kind === 1 && Math.floor(i / COLS) + 0.5 < HOR[i % COLS]) return;   // no leaves/trees above the hill line
+  gL[i] = l; gA[i] = kind; const j = i * 3; gRGB[j] = col[0]; gRGB[j + 1] = col[1]; gRGB[j + 2] = col[2]; }
+// paint a rotated ellipse; fn(cell, u, v) with u,v in -1..1 across the ellipse
+function ellipse(cx, cy, rx, ry, ang, fn) {
+  const ca = Math.cos(ang), sa = Math.sin(ang), R = Math.max(rx, ry);
+  const r0 = Math.max(0, Math.floor(cy - R)), r1 = Math.min(ROWS - 1, Math.ceil(cy + R));
+  const c0 = Math.max(0, Math.floor((cx - R) / ASPECT)), c1 = Math.min(COLS - 1, Math.ceil((cx + R) / ASPECT));
+  for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
+    const dx = Xc[c] - cx, dy = r + 0.5 - cy;
+    const u = (dx * ca + dy * sa) / rx, v = (-dx * sa + dy * ca) / ry;
+    if (u * u + v * v <= 1) fn(r * COLS + c, u, v, r, c);
+  }
+}
+const sizeAt = (d) => 0.45 + 5.5 * Math.pow(d, 1.7);         // flower radius (rows) by depth
+function farTint(col, d) { return mix(col, FAR_HAZE, 0.22 * Math.pow(1 - d, 4)); }
+
+function pickPetal(rng) {
+  let x = rng();
+  for (const [c, w] of PETALS) { if ((x -= w) <= 0) return c; }
+  return PETALS[0][0];
+}
+
+function buildGround() {
+  gL = new Float32Array(N); gRGB = new Float32Array(N * 3); gA = new Uint8Array(N);
+  const rng = mulberry32(2024);
+
+  // leafy undergrowth texture; finer toward the horizon
+  for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
+    if (r + 0.5 < HOR[c]) continue;
+    const i = r * COLS + c, d = DEPTH[i], f = 1 / sizeAt(d);
+    const n = fbm(Xc[c] * f * 0.9, r * f * 1.6, 3);
+    gset(i, 0.18 + 0.26 * n + 0.1 * Math.pow(1 - d, 6), farTint(mix(SOIL_D, SOIL_L, n * 1.3 - 0.1), d));
+  }
+
+  // distant trees on the skyline
+  for (const [nx, w, h] of [[0.555, 2.2, 2.6], [0.845, 2.4, 3.2], [0.872, 3.0, 4.2], [0.9, 2.2, 3.0]]) {
+    const c = Math.round(nx * COLS), cx = Xc[Math.min(COLS - 1, c)], base = HOR[Math.min(COLS - 1, c)] + 0.8;
+    for (let k = 0; k < 6; k++) {
+      const ox = (rng() - 0.5) * w * 1.4, oy = -h * (0.35 + rng() * 0.5);
+      ellipse(cx + ox, base + oy, w * (0.4 + rng() * 0.3), h * (0.3 + rng() * 0.2), 0, (i, u, v) =>
+        gset(i, 0.32 + 0.18 * (-v * 0.5 + 0.5) * fbm(i * 0.37, 1, 1) + 0.1, mix(TREE, SKY_HOR, 0.25)));
+    }
+  }
+
+  // scatter leaves and flowers, density chosen so coverage is even at every depth
+  const items = [];
+  for (let r = 0; r < ROWS + 6; r++) for (let c = 0; c < COLS; c++) {
+    if (r + 0.5 < HOR[c] - 0.5) continue;
+    const rr = Math.min(r, ROWS - 1), d = DEPTH[rr * COLS + c] || clamp((r - HOR[c]) / (ROWS - HOR[c]), 0, 1.1);
+    const s = sizeAt(d);
+    const p = Math.min(0.9, 0.5 * ASPECT / (1.73 * s * s));
+    if (rng() < p) items.push({ kind: 1, x: Xc[c] + (rng() - 0.5) * ASPECT, y: r + rng(), d, s: s * (0.75 + 0.5 * rng()) });
+    if (s > 0.9 && rng() < p * 0.9) items.push({ kind: 0, x: Xc[c] + (rng() - 0.5) * ASPECT, y: r + rng(), d, s: s * (0.7 + 0.6 * rng()) });
+  }
+  items.sort((a, b) => a.y - b.y);                             // far first, near last
+  for (const it of items) (it.kind ? drawFlower : drawLeaf)(it, rng);
+}
+
+function drawLeaf(it, rng) {
+  const ang = (rng() < 0.5 ? -1 : 1) * (0.25 + rng() * 0.9) + (rng() - 0.5) * 0.4;
+  const len = it.s * (1.1 + rng() * 0.8), wid = it.s * (0.28 + rng() * 0.15);
+  const lit = rng() < 0.5 ? 1 : -1, d = it.d, vein = rng() < 0.7;
+  ellipse(it.x, it.y, len, wid, ang, (i, u, v) => {
+    const side = v * lit > 0 ? 1 : 0;                            // leaf folds into a V: one half catches light
+    let l = 0.30 + 0.18 * side + 0.14 * (1 - Math.abs(v)) - 0.06 * Math.abs(u);
+    let col = mix(LEAF_D, LEAF_M, 0.35 + 0.5 * side + 0.3 * (1 - Math.abs(v)));
+    if (vein && Math.abs(v) < 0.14) { l += 0.12; col = mix(col, LEAF_L, 0.6); }
+    else if (Math.abs(v) > 0.85) { l += 0.06; col = mix(col, LEAF_L, 0.3); }
+    gset(i, clamp(l), farTint(col, d));
+  });
+}
+
+function drawFlower(it, rng) {
+  const petal = pickPetal(rng), d = it.d, s = it.s;
+  if (s < 0.9) {                                               // far away: a single coloured speck
+    const c = Math.round(it.x / ASPECT - 0.5), r = Math.floor(it.y);
+    if (c >= 0 && c < COLS && r >= 0 && r < ROWS) gset(r * COLS + c, 0.58 + 0.25 * rng(), mix(petal, [1, 1, 1], rng() * 0.15), 2);
+    return;
+  }
+  const deep = mul(petal, 0.62), tip = mix(petal, [1, 1, 1], 0.22);
+  // stem and a pair of leaves under the head
+  if (s > 1.3) {
+    const sl = s * (1.8 + rng()), lean = (rng() - 0.5) * 0.35;
+    ellipse(it.x + Math.sin(lean) * sl * 0.5, it.y + sl * 0.5, Math.max(0.35, s * 0.09), sl * 0.5, lean, (i, u) =>
+      gset(i, 0.36 + 0.14 * (u < 0 ? 1 : 0), farTint(mix(STEM, LEAF_L, u < 0 ? 0.35 : 0), d)));
+    for (const sd of [-1, 1]) if (rng() < 0.75) drawLeaf({ x: it.x + sd * s * 0.9, y: it.y + s * (0.9 + rng() * 0.8), d, s: s * 0.8 }, rng);
+  }
+  const fl = 0.42 + 0.38 * rng(), ang = (rng() - 0.5) * 0.5;
+  const np = 13 + Math.floor(rng() * 6), ph = rng() * TAU, ring = 0.58 + rng() * 0.08, seed = (rng() * 1e6) | 0;
+  const cScale = 0.26 + rng() * 0.06;
+  ellipse(it.x, it.y, s, s * fl, ang, (i, u, v, r, c) => {
+    const rr = Math.hypot(u, v), th = Math.atan2(v, u);
+    if (rr > 0.9 + 0.1 * Math.cos(th * np + ph)) return;         // scalloped petal edge
+    let l, col, kind = 2;
+    if (rr < cScale) {
+      kind = 3;                                         // centre: florets ring + dark disk
+      if (rr > cScale * 0.55) {
+        const star = hash3(c, r, seed) % 3 === 0;
+        l = star ? 0.86 : 0.62; col = mix(FLORET_O, FLORET, star ? 1 : 0.4);
+      } else { l = 0.34 + (hash3(c, r, seed + 1) % 4 === 0 ? 0.2 : 0); col = DISK; }
+    } else {                                                   // two rows of ridged petals
+      const inner = rr < ring;
+      const ridge = 0.5 + 0.5 * Math.cos(th * np + ph + (inner ? Math.PI : 0));
+      l = 0.56 + 0.2 * ridge + 0.1 * rr - 0.1 * v;               // lit from above
+      if (Math.abs(rr - ring) < 0.05) l *= 0.78;                  // shadow between petal rows
+      col = mix(deep, petal, 0.35 + 0.9 * (rr - cScale));
+      col = mix(col, tip, (rr - 0.72) * 2.5);
+    }
+    gset(i, clamp(l), farTint(col, d), kind);
+  });
+}
+
+// ================================================================ per-frame scene
+// hue-rotate + saturate matrix (same maths as CSS filter: saturate() hue-rotate())
+const SKYM = new Float32Array(9), GRASSM = new Float32Array(9), FLOWERM = new Float32Array(9);
+function tintMatrix(hue, sat, out) {
+  const a = hue * Math.PI / 180, cs = Math.cos(a), sn = Math.sin(a), s = sat;
+  const H = [0.213 + cs * 0.787 - sn * 0.213, 0.715 - cs * 0.715 - sn * 0.715, 0.072 - cs * 0.072 + sn * 0.928,
+             0.213 - cs * 0.213 + sn * 0.143, 0.715 + cs * 0.285 + sn * 0.140, 0.072 - cs * 0.072 - sn * 0.283,
+             0.213 - cs * 0.213 - sn * 0.787, 0.715 - cs * 0.715 + sn * 0.715, 0.072 + cs * 0.928 + sn * 0.072];
+  const S = [0.213 + 0.787 * s, 0.715 - 0.715 * s, 0.072 - 0.072 * s,
+             0.213 - 0.213 * s, 0.715 + 0.285 * s, 0.072 - 0.072 * s,
+             0.213 - 0.213 * s, 0.715 - 0.715 * s, 0.072 + 0.928 * s];
+  for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++)
+    out[r * 3 + c] = H[r * 3] * S[c] + H[r * 3 + 1] * S[3 + c] + H[r * 3 + 2] * S[6 + c];
+  return hue !== 0 || sat !== 1;
+}
+function applyM(M, j) {
+  const r0 = rgb[j], g0 = rgb[j + 1], b0 = rgb[j + 2];
+  rgb[j] = clamp(M[0] * r0 + M[1] * g0 + M[2] * b0); rgb[j + 1] = clamp(M[3] * r0 + M[4] * g0 + M[5] * b0); rgb[j + 2] = clamp(M[6] * r0 + M[7] * g0 + M[8] * b0);
+}
+
+function scene(t) {
+  const skyTint = tintMatrix(settings.skyHue, settings.skySat, SKYM);
+  const grassTint = tintMatrix(settings.grassHue, settings.grassSat, GRASSM);
+  const flowerTint = tintMatrix(settings.flowerHue, settings.flowerSat, FLOWERM);
+  const tc = t * settings.clouds;
+  const gust = settings.wind * (0.7 + 0.3 * Math.sin(TAU * t / 11));
+  for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
+    const i = r * COLS + c, j = i * 3;
+    // ---- ground: sample the pre-rendered field with a travelling wind offset
+    const d = DEPTH[i];
+    if (r + 0.5 >= HOR[c] - 8) {
+      const amp = gust * (0.15 + 2.4 * Math.pow(d, 1.5));
+      const dx = amp * (0.6 * Math.sin(TAU * t / 5 - Xc[c] * 0.035 + r * 0.06) + 0.4 * Math.sin(TAU * t / 3.1 + Xc[c] * 0.07 - r * 0.02));
+      const sc = Math.min(COLS - 1, Math.max(0, Math.round(c - dx / ASPECT))), k = r * COLS + sc;
+      if (gA[k]) {
+        lum[i] = gL[k]; const m = k * 3;
+        rgb[j] = gRGB[m]; rgb[j + 1] = gRGB[m + 1]; rgb[j + 2] = gRGB[m + 2];
+        isSky[i] = 0;
+        if (gA[k] === 1) { if (grassTint) applyM(GRASSM, j); }
+        else if (gA[k] === 2 && flowerTint) applyM(FLOWERM, j);
+        continue;
+      }
+    }
+    // ---- sky: gradient + drifting cirrus + cumulus + horizon haze
+    const ux = Xc[c] / ROWS, uy = (r + 0.5) / ROWS;
+    let cl = 0, cr = skyBase[j], cg = skyBase[j + 1], cb = skyBase[j + 2], L = skyLum[i];
+    const bw = bandW[i];
+    if (bw > 0.06) {                                           // streaks stretched along each strand
+      const tx = bandTx[i], ty = bandTy[i];
+      const along = ux * tx + uy * ty, across = -ux * ty + uy * tx;
+      const n = fbm(along * 5 - tc * 0.012, across * 70 + tc * 0.01, 4);
+      cl = bw * bw * bandK[i] * (0.4 + 0.7 * smoothstep(0.4, 0.72, n));   // soft veil + streaks
+    }
+    {                                                          // scattered high wisps everywhere
+      const a = ux * 0.94 - uy * 0.34, b = ux * 0.34 + uy * 0.94;
+      const n = fbm(a * 6 - tc * 0.01, b * 40, 3);
+      cl = Math.max(cl, 0.35 * smoothstep(0.66, 0.86, n));
+    }
+    const cm = cumW[i];
+    if (cm > -0.4) {                                           // puffy cloud with churning edges
+      const m = cm + 0.45 * (fbm(ux * 22 + tc * 0.01, uy * 22 - tc * 0.006, 4) - 0.5);
+      const cu = smoothstep(0, 0.22, m);
+      if (cu > 0) {
+        const shade = clamp(0.35 + m * 1.4 - (uy - 0.48) * 9);
+        const cc = mix(CLOUD_UNDER, CLOUD, shade);
+        cr += (cc[0] - cr) * cu; cg += (cc[1] - cg) * cu; cb += (cc[2] - cb) * cu;
+        L += (0.68 + 0.27 * shade - L) * cu;
+      }
+    }
+    if (cl > 0) { cr += (CLOUD[0] - cr) * cl; cg += (CLOUD[1] - cg) * cl; cb += (CLOUD[2] - cb) * cl; L += (0.75 - L) * cl; }
+    const hz = 0.15 * smoothstep(0.75, 1.0, (r + 0.5) / HOR[c]);
+    cr += (HAZE[0] - cr) * hz; cg += (HAZE[1] - cg) * hz; cb += (HAZE[2] - cb) * hz; L += (0.62 - L) * hz;
+    if (skyTint) {
+      const M = SKYM, r0 = cr, g0 = cg, b0 = cb;
+      cr = clamp(M[0] * r0 + M[1] * g0 + M[2] * b0); cg = clamp(M[3] * r0 + M[4] * g0 + M[5] * b0); cb = clamp(M[6] * r0 + M[7] * g0 + M[8] * b0);
+    }
+    isSky[i] = 1;
+    lum[i] = L; rgb[j] = cr; rgb[j + 1] = cg; rgb[j + 2] = cb;
+  }
+}
+
+// ================================================================ glyphs -> pixels
+// Each cell has a target colour (what the photo would show there). A glyph only inks part of its
+// cell, so the eye sees  bg + (glyph - bg) * coverage.  Pick the sparsest glyph bucket that can
+// reach the target, then solve for the glyph colour that makes the blend land on it.
+const luma = (r, g, b) => 0.2126 * r + 0.7152 * g + 0.0722 * b;
+// which cells get cleared (page coords -> canvas cells; the canvas is object-fit: cover)
+let lightMask = null;
+
+// "letters": the ink box of every visible character, in document coordinates (rebuilt when layout changes)
+let inkBoxes = [], inkDirty = true;
+const inkCtx = document.createElement("canvas").getContext("2d"), inkCache = new Map();
+function inkOf(font, ch) {                                    // glyph ink bounds relative to its pen position and line top
+  const key = font + "\u0000" + ch;
+  let m = inkCache.get(key);
+  if (!m) {
+    inkCtx.font = font;
+    const t = inkCtx.measureText(ch);
+    // [left, right, ascent, descent] of the ink around the baseline, plus the font's own ascent/descent
+    m = [t.actualBoundingBoxLeft, t.actualBoundingBoxRight, t.actualBoundingBoxAscent, t.actualBoundingBoxDescent, t.fontBoundingBoxAscent, t.fontBoundingBoxDescent];
+    inkCache.set(key, m);
+  }
+  return m;
+}
+function collectInk() {
+  inkBoxes = []; inkDirty = false;
+  const roots = settings.letterSelector ? document.querySelectorAll(settings.letterSelector) : [];
+  const sx = scrollX, sy = scrollY, range = document.createRange();
+  for (const root of roots) {
+    const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+      const txt = n.nodeValue, el = n.parentElement;
+      if (!txt.trim() || !el || el.closest("script, style, audio, video")) continue;
+      const cs = getComputedStyle(el);
+      if (cs.visibility === "hidden" || cs.display === "none") continue;
+      const font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+      for (let k = 0; k < txt.length; k++) {
+        const ch = txt[k];
+        if (ch === " " || ch === "\n" || ch === "\t" || ch === "\u00a0") continue;
+        range.setStart(n, k); range.setEnd(n, k + 1);
+        const r = range.getBoundingClientRect();
+        if (!r.width && !r.height) continue;
+        const [il, ir, ia, id, fa, fd] = inkOf(font, ch);
+        const base = r.top + (r.height - fa - fd) / 2 + fa;   // baseline: the font's ascent+descent sits centred in the char's box
+        inkBoxes.push(r.left - il + sx, base - ia + sy, r.left + ir + sx, base + id + sy);
+      }
+    }
+    for (const ic of root.querySelectorAll("i[class*='fa'], svg")) {   // icon fonts / svg icons count as letters too
+      const r = ic.getBoundingClientRect();
+      if (r.width) inkBoxes.push(r.left + sx, r.top + sy, r.right + sx, r.bottom + sy);
+    }
+  }
+}
+const markInk = () => { inkDirty = true; inkCache.clear(); if (REDUCED && typeof draw === "function") draw(0); };
+if (document.fonts) { document.fonts.ready.then(markInk); document.fonts.addEventListener("loadingdone", markInk); }
+addEventListener("load", markInk);
+addEventListener("resize", markInk);
+if (window.ResizeObserver) {                                  // text moved or reflowed (images loading, fonts swapping, ...)
+  const ro = new ResizeObserver(markInk);
+  ro.observe(document.body);
+  if (settings.letterSelector) document.querySelectorAll(settings.letterSelector).forEach((el) => ro.observe(el));
+}
+
+function buildLightMask() {
+  if (!(settings.lightAmount > 0)) return false;
+  const letters = settings.lightShape === "letters";
+  const els = letters ? null : (settings.lightSelector ? document.querySelectorAll(settings.lightSelector) : []);
+  if (!letters && !els.length) return false;
+  if (!lightMask || lightMask.length !== N) lightMask = new Uint8Array(N); else lightMask.fill(0);
+  const vw = innerWidth, vh = innerHeight, s = Math.max(vw / W, vh / H);
+  const ox = (vw - W * s) / 2, oy = (vh - H * s) / 2, cw = CW * s, chh = CH * s;
+  let any = false;
+  const mark = (left, top, right, bottom, val = 2) => {
+    if (bottom < 0 || top > vh || right < 0 || left > vw) return;
+    const c0 = Math.max(0, Math.floor((left - ox) / cw)), c1 = Math.min(COLS - 1, Math.floor((right - ox) / cw));
+    const r0 = Math.max(0, Math.floor((top - oy) / chh)), r1 = Math.min(ROWS - 1, Math.floor((bottom - oy) / chh));
+    for (let r = r0; r <= r1; r++) {
+      const a = r * COLS + c0, b = r * COLS + c1;
+      if (val === 2) lightMask.fill(2, a, b + 1);
+      else for (let k = a; k <= b; k++) if (!lightMask[k]) lightMask[k] = 1;
+    }
+    any = any || (r1 >= r0 && c1 >= c0);
+  };
+  if (letters) {
+    if (inkDirty) collectInk();
+    const p = settings.letterPad || 0, e = p + (settings.edgeNoise || 0), sx = scrollX, sy = scrollY;
+    for (let k = 0; k < inkBoxes.length; k += 4)
+      mark(inkBoxes[k] - sx - p, inkBoxes[k + 1] - sy - p, inkBoxes[k + 2] - sx + p, inkBoxes[k + 3] - sy + p, 2);
+    if (e > p) for (let k = 0; k < inkBoxes.length; k += 4)
+      mark(inkBoxes[k] - sx - e, inkBoxes[k + 1] - sy - e, inkBoxes[k + 2] - sx + e, inkBoxes[k + 3] - sy + e, 1);
+  } else {
+    const pad = settings.lightPad || 0;
+    for (const el of els) {
+      const b = el.getBoundingClientRect();
+      if (b.width) mark(b.left - pad, b.top - pad, b.right + pad, b.bottom + pad, 2);
+    }
+  }
+  return any;
+}
+
+function draw(frame) {
+  px32.fill(0);
+  const useLight = buildLightMask(), LA = clamp(settings.lightAmount);
+  const edgeSeed = 7001 + Math.floor(frame / Math.max(1, settings.edgeFlicker | 0)), edgeCut = clamp(settings.edgeChance) * 1000;
+  const lightLvl = Math.max(1, Math.min(BCOV.length - 1, settings.lightLevel | 0));
+  const fidx = Math.floor(frame / Math.max(1, settings.flicker)), B0 = settings.bright, PA = clamp(settings.paper);
+  const bg = hex(settings.bg);
+  const maxCov = BCOV[BCOV.length - 1], minCov = BCOV[1] * 0.45;
+  for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
+    const i = r * COLS + c, j = i * 3;
+    const sh = (1 + 0.5 * (lum[i] - 0.55)) * B0;              // lum is now just local shading
+    const tr = bg[0] + (rgb[j] * sh - bg[0]) * FADE, tg = bg[1] + (rgb[j + 1] * sh - bg[1]) * FADE, tb = bg[2] + (rgb[j + 2] * sh - bg[2]) * FADE;
+    // behind marked text: thinner glyphs, paler colour. Core cells are always pale; edge cells flicker in and out.
+    const lm = useLight && !(settings.lightGroundOnly && isSky[i]) ? lightMask[i] : 0;
+    const lit = lm === 2 || (lm === 1 && hash3(r, c, edgeSeed) % 1000 < edgeCut);
+    const keep = lit ? 1 - (lm === 2 ? LA : LA * clamp(settings.edgeAmount)) : 1;
+    // tinted paper: the cell's backdrop already carries part of the colour, glyphs supply the rest
+    const P0 = bg[0] + (tr - bg[0]) * PA, P1 = bg[1] + (tg - bg[1]) * PA, P2 = bg[2] + (tb - bg[2]) * PA;
+    const q = i * 4; ppx[q] = P0 * 255; ppx[q + 1] = P1 * 255; ppx[q + 2] = P2 * 255; ppx[q + 3] = 255;
+    const y = luma(tr, tg, tb), pY = luma(P0, P1, P2), light = pY > 0.5;
+    const need = Math.abs(y - pY) / (y < pY ? Math.max(pY, 1e-3) : Math.max(1 - pY, 1e-3));   // coverage needed
+    if (need < minCov || (lit && keep <= 0)) continue;
+    let level = 1;
+    while (level < BCOV.length - 1 && BCOV[level] < need) level++;
+    if (lit && level > lightLvl) level = lightLvl;
+    const cov = Math.max(BCOV[level], Math.min(need, maxCov));
+    let gidx = fidx;
+    if (isSky[i]) {                                           // sky: slow, staggered twinkle instead of whole-sky jumps
+      const sf = Math.max(0, settings.skyFlicker | 0);
+      const ng = Math.max(0, settings.skyGroups | 0);
+      // each cell joins a random group; groups' change moments are spread evenly across the cycle
+      const phase = ng ? Math.floor((hash3(r, c, 9) % ng) * sf / ng) : hash3(r, c, 5) % (sf || 1);
+      gidx = sf ? Math.floor((frame + phase) / sf) : 0;
+    }
+    const ch = START[level] + hash3(r, c, gidx) % COUNT[level], m = MASKS[ch];
+    // scale all channels together (clamping each one alone would skew the hue, e.g. sky blue -> navy)
+    const dr = tr - P0, dg = tg - P1, db = tb - P2;
+    let sc = 1 / cov;
+    for (const [dd, b0] of [[dr, P0], [dg, P1], [db, P2]]) {
+      if (dd < -1e-6) sc = Math.min(sc, -b0 / dd); else if (dd > 1e-6) sc = Math.min(sc, (1 - b0) / dd);
+    }
+    let gr = P0 + dr * sc, gg = P1 + dg * sc, gb = P2 + db * sc;
+    if (!lit && light && need > cov && y < 0.4) {                     // dark foliage/flowers on light paper: lean on saturation
+      // light gaps wash colours out, so push the glyph toward a fully saturated version of the hue
+      const mx = Math.max(tr, tg, tb, 1e-3), mn = Math.min(tr, tg, tb), sp = 0.65 / (mx - mn + 1e-3);
+      const v = 0.3 + 0.5 * (1 - need), k = clamp((need - cov) / 0.25);
+      gr += (((tr / mx) * 0.35 + (tr - mn) * sp) * v - gr) * k;
+      gg += (((tg / mx) * 0.35 + (tg - mn) * sp) * v - gg) * k;
+      gb += (((tb / mx) * 0.35 + (tb - mn) * sp) * v - gb) * k;
+    }
+    if (lit) {                                                // behind marked text: same glyph colour, pulled toward the background
+      gr = bg[0] + (gr - bg[0]) * keep; gg = bg[1] + (gg - bg[1]) * keep; gb = bg[2] + (gb - bg[2]) * keep;
+    }
+    const pr = gr * 255 | 0, pg = gg * 255 | 0, pb = gb * 255 | 0;
+    const rgbBits = (pb << 16) | (pg << 8) | pr;
+    let o0 = (r * CH) * W + c * CW, mi = 0;
+    for (let yy = 0; yy < CH; yy++, o0 += W) {
+      for (let x = 0; x < CW; x++, mi++) {
+        const v = m[mi];
+        if (v) px32[o0 + x] = (v << 24) | rgbBits;               // alpha = glyph coverage
+      }
+    }
+  }
+  actx.putImageData(img, 0, 0);
+  ctx.fillStyle = settings.bg; ctx.fillRect(0, 0, W, H);
+  if (document.documentElement.style.background !== settings.bg) document.documentElement.style.background = view.style.background = settings.bg;
+  if (PA > 0) {                                                // soft, blurred colour wash behind the glyphs
+    pctx.putImageData(pimg, 0, 0);
+    ctx.imageSmoothingEnabled = true; ctx.drawImage(paperCv, 0, 0, W, H);
+  }
+  ctx.drawImage(ascii, 0, 0);
+  if (settings.glow > 0) {                                     // bloom: downsample, then add back blurred
+    let src = ascii;
+    for (const g of glows) {
+      const gx = g.getContext("2d");
+      gx.imageSmoothingEnabled = true; gx.clearRect(0, 0, g.width, g.height);
+      gx.drawImage(src, 0, 0, g.width, g.height); src = g;
+    }
+    ctx.save();
+    ctx.globalCompositeOperation = luma(bg[0], bg[1], bg[2]) > 0.5 ? "multiply" : "lighter";       // dark ink bleeds on light paper
+    ctx.globalAlpha = Math.min(1, settings.glow) * (luma(bg[0], bg[1], bg[2]) > 0.5 ? 0.5 : 1);
+    ctx.imageSmoothingEnabled = true; ctx.drawImage(glows[2], 0, 0, W, H);
+    ctx.restore();
+  }
+}
+
+// ================================================================ run
+setup();
+// One clock per visit (stored for this tab), so moving between pages continues the scene instead of restarting it,
+// and the fade-in only plays when the visit starts on the home page.
+const CLOCK_KEY = "asciiFieldStart";
+let visitStart = 0;
+try { visitStart = +sessionStorage.getItem(CLOCK_KEY) || 0; } catch (e) {}
+const nav = performance.getEntriesByType && performance.getEntriesByType("navigation")[0];
+const reloaded = !!nav && nav.type === "reload";               // the visitor hit refresh (clicking a link is "navigate")
+const playIntro = (!visitStart || reloaded) && (settings.introPaths || []).includes(location.pathname);
+if (!visitStart) { visitStart = Date.now(); try { sessionStorage.setItem(CLOCK_KEY, String(visitStart)); } catch (e) {} }
+const introStart = performance.now();
+FADE = playIntro ? 0 : 1;
+let lastDraw = -1e9;
+function tick(now) {
+  if (now - lastDraw >= 1000 / FPS - 2) {
+    lastDraw = now;
+    const t = (Date.now() - visitStart) / 1000;
+    if (playIntro) FADE = smoothstep(0, 1.2, (now - introStart) / 1000);
+    scene(t); draw(Math.floor(t * FPS));
+  }
+  if (!REDUCED) requestAnimationFrame(tick);
+}
+if (REDUCED) { FADE = 1; scene(5); draw(0); } else tick(performance.now());   // first frame now, so the page never shows without it
+
+if (REDUCED) addEventListener("scroll", () => draw(0), { passive: true });   // keep the light area under the text
+
+let resizeTimer = 0;                                           // rebuild when the window shape changes a lot
+addEventListener("resize", () => {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => {
+    if (Math.abs(colsFor() - COLS) > 4) { setup(); if (REDUCED) { scene(5); draw(0); } }
+  }, 400);
+});
+})();

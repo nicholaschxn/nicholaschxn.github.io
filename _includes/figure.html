@@ -1,0 +1,17 @@
+{%- comment -%}
+  A centred image with an optional caption. Use it in any page or project:
+    {% include figure.html src="koch.png" alt="What the image shows" caption="Text under the image" %}
+  src:     a file in assets/images/ (or a full path starting with /)
+  alt:     describes the image for screen readers
+  caption: optional
+  width:   optional, in px (default 300)
+  height:  optional, in px at that width; reserves the space so the page doesn't jump while the image loads
+{%- endcomment -%}
+{%- assign src = include.src -%}
+{%- unless src contains '/' -%}{%- assign src = '/assets/images/' | append: src -%}{%- endunless -%}
+<figure class="figure">
+  <img src="{{ src | relative_url }}" alt="{{ include.alt | escape }}" width="{{ include.width | default: 300 }}"{% if include.height %} height="{{ include.height }}"{% endif %} decoding="async">
+  {%- if include.caption %}
+  <figcaption>{{ include.caption }}</figcaption>
+  {%- endif %}
+</figure>
