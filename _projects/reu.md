@@ -7,4 +7,4 @@ date: 2025-9-1
 
 {% include figure.html src="koch.png" height="270" alt="Koch Snowflake" caption="Any (compact) set under a similitude converges to a unique fractal 🤯" %}
 
-Paper linked [here](https://math.uchicago.edu/~may/REU2025/REUPapers/Chin,Nicholas.pdf).
+Paper linked [here](https://math.uchicago.edu/~may/REU2025/REUPapers/Chin,Nicholas.pdf){:target="_blank"}.
