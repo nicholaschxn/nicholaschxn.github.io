@@ -1,8 +1,11 @@
 // ASCII zinnia hillside — animated website background.
 // Drop <script src="field-background.js"></script> into any page. It adds a fixed full-window
 // canvas behind everything (or uses an existing <canvas id="ascii-bg">).
+// The same file also runs as the background-thread renderer (a Web Worker loads it again).
 (() => {
 "use strict";
+const IN_WORKER = typeof document === "undefined";
+const SCRIPT_URL = IN_WORKER ? "" : (document.currentScript && document.currentScript.src) || "";
 // ================================================================ settings
 const FONT_SIZE = 10, FPS = 24, ROWS = 150;
 const FONT = `bold ${FONT_SIZE}px Menlo, Consolas, "DejaVu Sans Mono", "Courier New", monospace`;
@@ -27,18 +30,28 @@ const settings = {
   letterPad: 2,       // ("letters") px around each letter's ink that also gets cleared
   lightSelector: "[data-ascii-light]",  // ("box") elements whose area gets lighter, sparser glyphs behind them
   lightAmount: 0.65,  // how much paler glyphs get around the text (0 = same colour, 1 = background colour, i.e. blank)
-  lightGroundOnly: true, // only lighten over the grass and flowers; text over the sky is left alone
-  edgeNoise: 8,       // px past the pale area where cells randomly flicker pale, so the edge looks ragged (0 = crisp edge)
-  edgeChance: 0.45,   // share of those edge cells that are pale at any moment
+  lightGroundOnly: false, // only lighten over the grass and flowers; text over the sky is left alone
+  edgeNoise: 15,      // px past the pale area the edge can wander out to (0 = crisp edge hugging each letter's box)
+  edgeWave: 1,       // ("letters") size in px of the edge's wobbles: smaller = choppier, bigger = broader lumps (0 = old straight-edged band)
+  edgeRag: 6,         // ("letters") px just outside the wavy edge where cells randomly flicker pale
+  edgeChance: 0.45,   // share of the flickering edge cells that are pale at any moment
   edgeAmount: 0.5,    // how pale a flickering edge cell gets, relative to lightAmount
   edgeFlicker: 6,     // frames between edge reshuffles (higher = calmer)
   lightLevel: 3,      // densest glyph allowed there: 1 = only . ' `   2 = also : ; , - ~   3 = also ! / | ( ) ...
   lightPad: 24,       // ("box") extra px around those elements that also gets the lighter glyphs
+  selectColor: "#b6bfc1", // selected text: the glyphs behind it are drawn in this colour instead of the browser's highlight ("" = normal highlight)
+  selectLevel: 5,     // how dense those glyphs are: 3 = ! / | ( )   4 = t f j r x   5 = X Y U J C   6 = # M W & 8   7 = @ $
+  selectNoise: 0.08,  // random lighter/darker variation per glyph, evenly balanced so the strokes still average to selectColor (0 = flat)
+  selectPad: 1,       // px around each selected line that also changes
   introPaths: ["/", "/index.html"],  // fade-in plays when a visit starts on one of these pages, or when one is refreshed (not when clicking between pages)
 };
-window.asciiField = settings;                               // tweak live from the console
-const REDUCED = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
+// ================================================================ shared kit (glyph shapes, grid size, maths)
+// used by the renderer and, on the page, by the selection overlay
+const mkCanvas = (w, h) => {
+  if (typeof OffscreenCanvas !== "undefined") return new OffscreenCanvas(w, h);
+  const c = document.createElement("canvas"); c.width = w; c.height = h; return c;
+};
 const BUCKETS = [" ", ".'`", ":;,-~", "!/\\|()[]{}<>?+=", "tfjrxnuvczil", "XYUJCLQ0OZmwqpdbkhao", "#MW&8%B", "@$"];
 const LEVELS = [0.06, 0.15, 0.30, 0.45, 0.60, 0.75, 0.90];
 
@@ -98,17 +111,16 @@ function fbm(x, y, oct) {
 }
 
 // ================================================================ glyph metrics
-const probe = document.createElement("canvas").getContext("2d");
+const probe = mkCanvas(1, 1).getContext("2d");
 probe.font = FONT;
 const CW = Math.max(1, Math.round(probe.measureText("M").width)), CH = FONT_SIZE;   // tight rows = more ink per cell = truer colours
 const ASPECT = CW / CH;                                      // cell width in row units
-const colsFor = () => Math.round(clamp(ROWS / ASPECT * innerWidth / Math.max(1, innerHeight), 120, 720));
+const colsFor = (vw, vh) => Math.round(clamp(ROWS / ASPECT * vw / Math.max(1, vh), 120, 720));
 
 const CHARS = BUCKETS.join(""), START = [], COUNT = BUCKETS.map((b) => b.length);
 BUCKETS.reduce((s, b, k) => { START[k] = s; return s + b.length; }, 0);
 const MASKS = [...CHARS].map((ch) => {
-  const g = document.createElement("canvas"); g.width = CW; g.height = CH;
-  const gx = g.getContext("2d");
+  const g = mkCanvas(CW, CH), gx = g.getContext("2d", { willReadFrequently: true });
   gx.font = FONT; gx.textBaseline = "top"; gx.fillStyle = "#fff"; gx.fillText(ch, 0, 0);
   const d = gx.getImageData(0, 0, CW, CH).data, m = new Uint8Array(CW * CH);
   for (let k = 0; k < m.length; k++) m[k] = d[k * 4 + 3];
@@ -121,20 +133,14 @@ const BCOV = BUCKETS.map((b, k) => {
   return sum / 255 / (CW * CH * b.length);
 });
 
+// ================================================================ renderer
+// Everything in createRenderer only draws. When the browser can hand the canvas to a background thread
+// (OffscreenCanvas), it runs inside a Web Worker, so the animation never holds up scrolling, clicking or
+// selecting text; otherwise it runs on the page. Either way it never touches the DOM: the page side (further
+// down) measures the text, scroll position, window size and selection, and sends them in as messages.
+function createRenderer(view, env, notify) {
+const REDUCED = env.reduced;
 // ================================================================ canvas
-let view = document.getElementById("ascii-bg");
-if (!view) {
-  view = document.createElement("canvas"); view.id = "ascii-bg";
-  document.body.prepend(view);
-}
-view.setAttribute("aria-hidden", "true");
-Object.assign(view.style, {
-  position: "fixed", inset: "0", width: "100vw", height: "100vh", display: "block",
-  objectFit: "cover", zIndex: "-1", pointerEvents: "none",
-});
-view.style.height = "100dvh";
-// a z-index:-1 canvas sits under <body>'s own background, so keep body transparent and paint <html> instead
-document.body.style.background = "transparent";
 const ctx = view.getContext("2d");
 
 // ================================================================ state (rebuilt on resize)
@@ -142,6 +148,7 @@ let COLS, N, WU, Xc, HOR, DEPTH, lum, rgb;
 let skyBase, skyLum, bandW, bandK, bandTx, bandTy, cumW;
 let gL, gRGB, gA, isSky, FADE = 0;
 let W, H, ascii, actx, img, px32, glows, paperCv, pctx, pimg, ppx;
+let INK, skyPhase, skyPhaseKey = "";   // per-glyph inked pixels; per-cell sky twinkle offsets
 
 // sweeping cirrus strands, in (fraction of width, fraction of height)
 const WISPS = [
@@ -166,13 +173,15 @@ const skyY = (nx, y) => {                      // low points move with the hill,
   return y + (horizonAt(nx) - oldH) * Math.sqrt(clamp(y / oldH));
 };
 
-function setup() {
-  COLS = colsFor(); N = COLS * ROWS; WU = COLS * ASPECT;
+// lite: only the canvases and glyphs (for drawing a saved frame, which already holds every cell's colour)
+function setup(lite = false) {
+  COLS = colsFor(env.vw, env.vh); N = COLS * ROWS; WU = COLS * ASPECT;
   Xc = new Float32Array(COLS);
   for (let c = 0; c < COLS; c++) Xc[c] = (c + 0.5) * ASPECT;
   lum = new Float32Array(N); rgb = new Float32Array(N * 3); isSky = new Uint8Array(N);
 
   // ---- hill line: high on the left, rolling down to the right
+  if (!lite) {
   HOR = new Float32Array(COLS); DEPTH = new Float32Array(N);
   for (let c = 0; c < COLS; c++) {
     const nx = c / COLS;
@@ -180,18 +189,25 @@ function setup() {
   }
   for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++)
     DEPTH[r * COLS + c] = clamp((r + 0.5 - HOR[c]) / (ROWS - HOR[c]));
-
-  buildSky();
-  buildGround();
+  buildSky(); buildGround();
+  }
 
   W = COLS * CW; H = ROWS * CH;
   view.width = W; view.height = H;
-  ascii = document.createElement("canvas"); ascii.width = W; ascii.height = H;
+  ascii = mkCanvas(W, H);
   actx = ascii.getContext("2d");
   img = actx.createImageData(W, H); px32 = new Uint32Array(img.data.buffer);
-  paperCv = document.createElement("canvas"); paperCv.width = COLS; paperCv.height = ROWS;
+  paperCv = mkCanvas(COLS, ROWS);
   pctx = paperCv.getContext("2d"); pimg = pctx.createImageData(COLS, ROWS); ppx = pimg.data;
-  glows = [2, 4, 8].map((s) => { const g = document.createElement("canvas"); g.width = Math.ceil(W / s); g.height = Math.ceil(H / s); return g; });
+  glows = [2, 4, 8].map((s) => mkCanvas(Math.ceil(W / s), Math.ceil(H / s)));
+  // each glyph as a list of its inked pixels only: offsets into the canvas row layout + alpha already in the top byte
+  INK = MASKS.map((m) => {
+    const off = [], a = [];
+    for (let yy = 0, mi = 0; yy < CH; yy++) for (let x = 0; x < CW; x++, mi++) if (m[mi]) { off.push(yy * W + x); a.push(m[mi] << 24); }
+    return { off: Int32Array.from(off), a: Uint32Array.from(a) };
+  });
+  skyPhaseKey = "";
+  notify({ type: "geometry", cols: COLS });              // the page lines its selection overlay up with this grid
 }
 
 // ================================================================ sky (static part)
@@ -201,45 +217,63 @@ function buildSky() {
   cumW = new Float32Array(N);
   const sx = WU / ROWS;                                        // width in height units
   const wisps = WISPS.map((w) => {                              // sample each bezier into a polyline
-    const pts = [];
-    for (let k = 0; k <= 40; k++) {
-      const u = k / 40, a = (1 - u) * (1 - u), b = 2 * u * (1 - u), d = u * u;
+    const P = 41, px = new Float64Array(P), py = new Float64Array(P);
+    for (let k = 0; k < P; k++) {
+      const u = k / (P - 1), a = (1 - u) * (1 - u), b = 2 * u * (1 - u), d = u * u;
       const nx = a * w.p[0][0] + b * w.p[1][0] + d * w.p[2][0];
-      pts.push([nx * sx, skyY(nx, a * w.p[0][1] + b * w.p[1][1] + d * w.p[2][1])]);
+      px[k] = nx * sx; py[k] = skyY(nx, a * w.p[0][1] + b * w.p[1][1] + d * w.p[2][1]);
     }
-    return { pts, w: w.w * 1.3, k: w.k };
+    // past this distance a strand adds under 0.1% (even at its most ragged), and the sky only draws a strand
+    // where it's over 6%, so cells outside this box can skip it
+    const ww = w.w * 1.3, reach = ww * 3.5;
+    let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9;
+    for (let k = 0; k < P; k++) { x0 = Math.min(x0, px[k]); x1 = Math.max(x1, px[k]); y0 = Math.min(y0, py[k]); y1 = Math.max(y1, py[k]); }
+    return { px, py, P, w: ww, k: w.k, x0: x0 - reach, x1: x1 + reach, y0: y0 - reach, y1: y1 + reach };
   });
   const cu = [sx - 0.13, skyY(1, 0.50)];
+  const ZL = SKY_ZEN_L, ZR = SKY_ZEN_R, SM = SKY_MID, SH = SKY_HOR;
   for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
     const i = r * COLS + c;
     if (r > HOR[c] + 6) continue;
     const t = clamp((r + 0.5) / HOR[c]), nx = c / COLS;
-    const zen = mix(SKY_ZEN_L, SKY_ZEN_R, Math.pow(nx, 0.8));
-    const col = t < 0.6 ? mix(zen, SKY_MID, t / 0.6) : mix(SKY_MID, SKY_HOR, (t - 0.6) / 0.4);
-    skyBase.set(col, i * 3);
+    const zk = Math.pow(nx, 0.8);
+    const z0 = ZL[0] + (ZR[0] - ZL[0]) * zk, z1 = ZL[1] + (ZR[1] - ZL[1]) * zk, z2 = ZL[2] + (ZR[2] - ZL[2]) * zk;
+    if (t < 0.6) {
+      const k = t / 0.6;
+      skyBase[i * 3] = z0 + (SM[0] - z0) * k; skyBase[i * 3 + 1] = z1 + (SM[1] - z1) * k; skyBase[i * 3 + 2] = z2 + (SM[2] - z2) * k;
+    } else {
+      const k = (t - 0.6) / 0.4;
+      skyBase[i * 3] = SM[0] + (SH[0] - SM[0]) * k; skyBase[i * 3 + 1] = SM[1] + (SH[1] - SM[1]) * k; skyBase[i * 3 + 2] = SM[2] + (SH[2] - SM[2]) * k;
+    }
     skyLum[i] = 0.5 + 0.1 * t;
 
     const ux = Xc[c] / ROWS, uy = (r + 0.5) / ROWS;
     let bw = 0, bk = 0, tx = 1, ty = 0;
-    for (const w of wisps) {
+    for (let q = 0; q < wisps.length; q++) {
+      const w = wisps[q];
+      if (ux < w.x0 || ux > w.x1 || uy < w.y0 || uy > w.y1) continue;
+      const px = w.px, py = w.py;
       let best = 1e9, bj = 0;
-      for (let j = 0; j < w.pts.length; j++) {
-        const dx = ux - w.pts[j][0], dy = uy - w.pts[j][1], d2 = dx * dx + dy * dy;
+      for (let j = 0; j < w.P; j++) {
+        const dx = ux - px[j], dy = uy - py[j], d2 = dx * dx + dy * dy;
         if (d2 < best) { best = d2; bj = j; }
       }
       const ragged = 0.7 + 0.6 * fbm(ux * 9 + w.k * 5, uy * 9, 3);
       const g = Math.exp(-best / (w.w * w.w * ragged * ragged));
       if (g > bw) {
         bw = g; bk = w.k;
-        const a = w.pts[Math.max(0, bj - 1)], b = w.pts[Math.min(w.pts.length - 1, bj + 1)];
-        const L = Math.hypot(b[0] - a[0], b[1] - a[1]) + 1e-9;
-        tx = (b[0] - a[0]) / L; ty = (b[1] - a[1]) / L;
+        const a = Math.max(0, bj - 1), b = Math.min(w.P - 1, bj + 1);
+        const L = Math.hypot(px[b] - px[a], py[b] - py[a]) + 1e-9;
+        tx = (px[b] - px[a]) / L; ty = (py[b] - py[a]) / L;
       }
     }
     bandW[i] = bw; bandK[i] = bk; bandTx[i] = tx; bandTy[i] = ty;
 
     let m = -1;
-    for (const [dx, dy, rad] of PUFFS) m = Math.max(m, 1 - Math.hypot(ux - cu[0] - dx * 1.3, (uy - cu[1] - dy * 1.3) * 1.25) / (rad * 1.3));
+    for (let q = 0; q < PUFFS.length; q++) {
+      const pf = PUFFS[q];
+      m = Math.max(m, 1 - Math.hypot(ux - cu[0] - pf[0] * 1.3, (uy - cu[1] - pf[1] * 1.3) * 1.25) / (pf[2] * 1.3));
+    }
     cumW[i] = m;
   }
 }
@@ -379,7 +413,11 @@ function applyM(M, j) {
   rgb[j] = clamp(M[0] * r0 + M[1] * g0 + M[2] * b0); rgb[j + 1] = clamp(M[3] * r0 + M[4] * g0 + M[5] * b0); rgb[j + 2] = clamp(M[6] * r0 + M[7] * g0 + M[8] * b0);
 }
 
-function scene(t) {
+let sceneCount = 0;
+function scene(t, alternate = true) {
+  // the sky drifts slowly, so each frame only recomputes every other row of it (rows near the hill are always done).
+  // Its own counter, not the frame number: frames get skipped when the browser is busy, which could starve one half.
+  const half = alternate ? sceneCount++ & 1 : -1;
   const skyTint = tintMatrix(settings.skyHue, settings.skySat, SKYM);
   const grassTint = tintMatrix(settings.grassHue, settings.grassSat, GRASSM);
   const flowerTint = tintMatrix(settings.flowerHue, settings.flowerSat, FLOWERM);
@@ -403,6 +441,7 @@ function scene(t) {
       }
     }
     // ---- sky: gradient + drifting cirrus + cumulus + horizon haze
+    if (half >= 0 && (r & 1) !== half && isSky[i]) continue;   // still holds last frame's sky colour
     const ux = Xc[c] / ROWS, uy = (r + 0.5) / ROWS;
     let cl = 0, cr = skyBase[j], cg = skyBase[j + 1], cb = skyBase[j + 2], L = skyLum[i];
     const bw = bandW[i];
@@ -448,67 +487,27 @@ const luma = (r, g, b) => 0.2126 * r + 0.7152 * g + 0.0722 * b;
 // which cells get cleared (page coords -> canvas cells; the canvas is object-fit: cover)
 let lightMask = null;
 
-// "letters": the ink box of every visible character, in document coordinates (rebuilt when layout changes)
-let inkBoxes = [], inkDirty = true;
-const inkCtx = document.createElement("canvas").getContext("2d"), inkCache = new Map();
-function inkOf(font, ch) {                                    // glyph ink bounds relative to its pen position and line top
-  const key = font + "\u0000" + ch;
-  let m = inkCache.get(key);
-  if (!m) {
-    inkCtx.font = font;
-    const t = inkCtx.measureText(ch);
-    // [left, right, ascent, descent] of the ink around the baseline, plus the font's own ascent/descent
-    m = [t.actualBoundingBoxLeft, t.actualBoundingBoxRight, t.actualBoundingBoxAscent, t.actualBoundingBoxDescent, t.fontBoundingBoxAscent, t.fontBoundingBoxDescent];
-    inkCache.set(key, m);
-  }
-  return m;
-}
-function collectInk() {
-  inkBoxes = []; inkDirty = false;
-  const roots = settings.letterSelector ? document.querySelectorAll(settings.letterSelector) : [];
-  const sx = scrollX, sy = scrollY, range = document.createRange();
-  for (const root of roots) {
-    const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    for (let n = walk.nextNode(); n; n = walk.nextNode()) {
-      const txt = n.nodeValue, el = n.parentElement;
-      if (!txt.trim() || !el || el.closest("script, style, audio, video")) continue;
-      const cs = getComputedStyle(el);
-      if (cs.visibility === "hidden" || cs.display === "none") continue;
-      const font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
-      for (let k = 0; k < txt.length; k++) {
-        const ch = txt[k];
-        if (ch === " " || ch === "\n" || ch === "\t" || ch === "\u00a0") continue;
-        range.setStart(n, k); range.setEnd(n, k + 1);
-        const r = range.getBoundingClientRect();
-        if (!r.width && !r.height) continue;
-        const [il, ir, ia, id, fa, fd] = inkOf(font, ch);
-        const base = r.top + (r.height - fa - fd) / 2 + fa;   // baseline: the font's ascent+descent sits centred in the char's box
-        inkBoxes.push(r.left - il + sx, base - ia + sy, r.left + ir + sx, base + id + sy);
-      }
-    }
-    for (const ic of root.querySelectorAll("i[class*='fa'], svg")) {   // icon fonts / svg icons count as letters too
-      const r = ic.getBoundingClientRect();
-      if (r.width) inkBoxes.push(r.left + sx, r.top + sy, r.right + sx, r.bottom + sy);
-    }
-  }
-}
-const markInk = () => { inkDirty = true; inkCache.clear(); if (REDUCED && typeof draw === "function") draw(0); };
-if (document.fonts) { document.fonts.ready.then(markInk); document.fonts.addEventListener("loadingdone", markInk); }
-addEventListener("load", markInk);
-addEventListener("resize", markInk);
-if (window.ResizeObserver) {                                  // text moved or reflowed (images loading, fonts swapping, ...)
-  const ro = new ResizeObserver(markInk);
-  ro.observe(document.body);
-  if (settings.letterSelector) document.querySelectorAll(settings.letterSelector).forEach((el) => ro.observe(el));
-}
+// boxes from the page, in document coordinates: [left, top, right, bottom, ...]
+let inkBoxes = [], elBoxes = [], inkVersion = 0;   // every letter's ink ("letters") / each lightSelector element ("box")
 
+let lightKey = "", lightAny = false;
 function buildLightMask() {
   if (!(settings.lightAmount > 0)) return false;
+  // "letters" mask only depends on layout, scroll and these settings, so reuse it until one of them changes
+  if (settings.lightShape === "letters") {
+    const key = [env.sx, env.sy, env.vw, env.vh, N, inkVersion, settings.letterPad, settings.edgeNoise, settings.edgeWave, settings.edgeRag].join("|");
+    if (key === lightKey && lightMask && lightMask.length === N) return lightAny;
+    lightKey = key;
+    return (lightAny = buildLightMaskNow());
+  }
+  lightKey = "";
+  return buildLightMaskNow();
+}
+function buildLightMaskNow() {
   const letters = settings.lightShape === "letters";
-  const els = letters ? null : (settings.lightSelector ? document.querySelectorAll(settings.lightSelector) : []);
-  if (!letters && !els.length) return false;
+  if (!letters && !elBoxes.length) return false;
   if (!lightMask || lightMask.length !== N) lightMask = new Uint8Array(N); else lightMask.fill(0);
-  const vw = innerWidth, vh = innerHeight, s = Math.max(vw / W, vh / H);
+  const vw = env.vw, vh = env.vh, s = Math.max(vw / W, vh / H);
   const ox = (vw - W * s) / 2, oy = (vh - H * s) / 2, cw = CW * s, chh = CH * s;
   let any = false;
   const mark = (left, top, right, bottom, val = 2) => {
@@ -523,63 +522,103 @@ function buildLightMask() {
     any = any || (r1 >= r0 && c1 >= c0);
   };
   if (letters) {
-    if (inkDirty) collectInk();
-    const p = settings.letterPad || 0, e = p + (settings.edgeNoise || 0), sx = scrollX, sy = scrollY;
-    for (let k = 0; k < inkBoxes.length; k += 4)
-      mark(inkBoxes[k] - sx - p, inkBoxes[k + 1] - sy - p, inkBoxes[k + 2] - sx + p, inkBoxes[k + 3] - sy + p, 2);
-    if (e > p) for (let k = 0; k < inkBoxes.length; k += 4)
-      mark(inkBoxes[k] - sx - e, inkBoxes[k + 1] - sy - e, inkBoxes[k + 2] - sx + e, inkBoxes[k + 3] - sy + e, 1);
-  } else {
-    const pad = settings.lightPad || 0;
-    for (const el of els) {
-      const b = el.getBoundingClientRect();
-      if (b.width) mark(b.left - pad, b.top - pad, b.right + pad, b.bottom + pad, 2);
+    const p = settings.letterPad || 0, E = Math.max(0, settings.edgeNoise || 0), sx = env.sx, sy = env.sy;
+    const wave = settings.edgeWave || 0, rag = Math.max(0, settings.edgeRag || 0);
+    if (wave > 0) {
+      // wavy edge: each cell's distance to the letter's box is compared with a smooth noise field (pinned to the
+      // page, so the outline scrolls with the text). Inside the wavy line = pale; a thin band past it flickers.
+      const reach = E + rag;
+      for (let k = 0; k < inkBoxes.length; k += 4) {
+        const left = inkBoxes[k] - sx - p, top = inkBoxes[k + 1] - sy - p, right = inkBoxes[k + 2] - sx + p, bottom = inkBoxes[k + 3] - sy + p;
+        if (bottom + reach < 0 || top - reach > vh || right + reach < 0 || left - reach > vw) continue;
+        const c0 = Math.max(0, Math.floor((left - reach - ox) / cw)), c1 = Math.min(COLS - 1, Math.floor((right + reach - ox) / cw));
+        const r0 = Math.max(0, Math.floor((top - reach - oy) / chh)), r1 = Math.min(ROWS - 1, Math.floor((bottom + reach - oy) / chh));
+        for (let r = r0; r <= r1; r++) {
+          const cy = oy + (r + 0.5) * chh, dy = Math.max(0, Math.max(top - cy, cy - bottom) - chh / 2);
+          for (let c = c0; c <= c1; c++) {
+            const q = r * COLS + c;
+            if (lightMask[q] === 2) continue;
+            const cx = ox + (c + 0.5) * cw, dx = Math.max(0, Math.max(left - cx, cx - right) - cw / 2);
+            const d = Math.hypot(dx, dy);                     // 0 = cell touches the box; corners come out rounded
+            let edge = 0;
+            if (d > 0) {
+              if (d >= reach) continue;
+              edge = E * smoothstep(0.3, 0.7, fbm((cx + sx) / wave, (cy + sy) / wave, 3));
+            }
+            if (d <= edge) lightMask[q] = 2;
+            else if (d < edge + rag) lightMask[q] = 1;
+            else continue;
+            any = true;
+          }
+        }
+      }
+    } else {
+      const e = p + E;
+      for (let k = 0; k < inkBoxes.length; k += 4)
+        mark(inkBoxes[k] - sx - p, inkBoxes[k + 1] - sy - p, inkBoxes[k + 2] - sx + p, inkBoxes[k + 3] - sy + p, 2);
+      if (e > p) for (let k = 0; k < inkBoxes.length; k += 4)
+        mark(inkBoxes[k] - sx - e, inkBoxes[k + 1] - sy - e, inkBoxes[k + 2] - sx + e, inkBoxes[k + 3] - sy + e, 1);
     }
+  } else {
+    const pad = settings.lightPad || 0, sx = env.sx, sy = env.sy;
+    for (let k = 0; k < elBoxes.length; k += 4)
+      mark(elBoxes[k] - sx - pad, elBoxes[k + 1] - sy - pad, elBoxes[k + 2] - sx + pad, elBoxes[k + 3] - sy + pad, 2);
   }
   return any;
 }
 
+// draw(frame) renders every cell. (Selected text is drawn by the page itself, on its own overlay canvas.)
+let lastFrame = 0;
 function draw(frame) {
   px32.fill(0);
+  lastFrame = frame;
   const useLight = buildLightMask(), LA = clamp(settings.lightAmount);
   const edgeSeed = 7001 + Math.floor(frame / Math.max(1, settings.edgeFlicker | 0)), edgeCut = clamp(settings.edgeChance) * 1000;
   const lightLvl = Math.max(1, Math.min(BCOV.length - 1, settings.lightLevel | 0));
   const fidx = Math.floor(frame / Math.max(1, settings.flicker)), B0 = settings.bright, PA = clamp(settings.paper);
   const bg = hex(settings.bg);
-  const maxCov = BCOV[BCOV.length - 1], minCov = BCOV[1] * 0.45;
-  for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
-    const i = r * COLS + c, j = i * 3;
+  const maxCov = BCOV[BCOV.length - 1], minCov = BCOV[1] * 0.45, topLvl = BCOV.length - 1;
+  const lgo = !!settings.lightGroundOnly, edgeKeep = 1 - LA * clamp(settings.edgeAmount), coreKeep = 1 - LA;
+  const bg0 = bg[0], bg1 = bg[1], bg2 = bg[2];
+  // sky twinkle: each cell's offset into the flicker cycle (only changes with skyFlicker / skyGroups)
+  const sf = Math.max(0, settings.skyFlicker | 0), ng = Math.max(0, settings.skyGroups | 0);
+  if (skyPhaseKey !== sf + "|" + ng + "|" + N) {
+    skyPhaseKey = sf + "|" + ng + "|" + N; skyPhase = new Uint16Array(N);
+    for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++)
+      // each cell joins a random group; groups' change moments are spread evenly across the cycle
+      skyPhase[r * COLS + c] = ng ? Math.floor((hash3(r, c, 9) % ng) * sf / ng) : hash3(r, c, 5) % (sf || 1);
+  }
+  for (let i = 0, r = 0, c = 0; i < N; i++, c++) {
+    if (c === COLS) { c = 0; r++; }
+    const j = i * 3;
     const sh = (1 + 0.5 * (lum[i] - 0.55)) * B0;              // lum is now just local shading
-    const tr = bg[0] + (rgb[j] * sh - bg[0]) * FADE, tg = bg[1] + (rgb[j + 1] * sh - bg[1]) * FADE, tb = bg[2] + (rgb[j + 2] * sh - bg[2]) * FADE;
+    let tr = bg0 + (rgb[j] * sh - bg0) * FADE, tg = bg1 + (rgb[j + 1] * sh - bg1) * FADE, tb = bg2 + (rgb[j + 2] * sh - bg2) * FADE;
     // behind marked text: thinner glyphs, paler colour. Core cells are always pale; edge cells flicker in and out.
-    const lm = useLight && !(settings.lightGroundOnly && isSky[i]) ? lightMask[i] : 0;
+    const lm = useLight && !(lgo && isSky[i]) ? lightMask[i] : 0;
     const lit = lm === 2 || (lm === 1 && hash3(r, c, edgeSeed) % 1000 < edgeCut);
-    const keep = lit ? 1 - (lm === 2 ? LA : LA * clamp(settings.edgeAmount)) : 1;
+    const keep = lit ? (lm === 2 ? coreKeep : edgeKeep) : 1;
     // tinted paper: the cell's backdrop already carries part of the colour, glyphs supply the rest
-    const P0 = bg[0] + (tr - bg[0]) * PA, P1 = bg[1] + (tg - bg[1]) * PA, P2 = bg[2] + (tb - bg[2]) * PA;
-    const q = i * 4; ppx[q] = P0 * 255; ppx[q + 1] = P1 * 255; ppx[q + 2] = P2 * 255; ppx[q + 3] = 255;
-    const y = luma(tr, tg, tb), pY = luma(P0, P1, P2), light = pY > 0.5;
+    let P0 = bg0, P1 = bg1, P2 = bg2;
+    if (PA > 0) {
+      P0 += (tr - bg0) * PA; P1 += (tg - bg1) * PA; P2 += (tb - bg2) * PA;
+      const q = i * 4; ppx[q] = P0 * 255; ppx[q + 1] = P1 * 255; ppx[q + 2] = P2 * 255; ppx[q + 3] = 255;
+    }
+    const y = 0.2126 * tr + 0.7152 * tg + 0.0722 * tb, pY = 0.2126 * P0 + 0.7152 * P1 + 0.0722 * P2, light = pY > 0.5;
     const need = Math.abs(y - pY) / (y < pY ? Math.max(pY, 1e-3) : Math.max(1 - pY, 1e-3));   // coverage needed
     if (need < minCov || (lit && keep <= 0)) continue;
     let level = 1;
-    while (level < BCOV.length - 1 && BCOV[level] < need) level++;
+    while (level < topLvl && BCOV[level] < need) level++;
     if (lit && level > lightLvl) level = lightLvl;
     const cov = Math.max(BCOV[level], Math.min(need, maxCov));
     let gidx = fidx;
-    if (isSky[i]) {                                           // sky: slow, staggered twinkle instead of whole-sky jumps
-      const sf = Math.max(0, settings.skyFlicker | 0);
-      const ng = Math.max(0, settings.skyGroups | 0);
-      // each cell joins a random group; groups' change moments are spread evenly across the cycle
-      const phase = ng ? Math.floor((hash3(r, c, 9) % ng) * sf / ng) : hash3(r, c, 5) % (sf || 1);
-      gidx = sf ? Math.floor((frame + phase) / sf) : 0;
-    }
-    const ch = START[level] + hash3(r, c, gidx) % COUNT[level], m = MASKS[ch];
+    if (isSky[i]) gidx = sf ? Math.floor((frame + skyPhase[i]) / sf) : 0;   // sky: slow, staggered twinkle instead of whole-sky jumps
+    const ch = START[level] + hash3(r, c, gidx) % COUNT[level];
     // scale all channels together (clamping each one alone would skew the hue, e.g. sky blue -> navy)
     const dr = tr - P0, dg = tg - P1, db = tb - P2;
     let sc = 1 / cov;
-    for (const [dd, b0] of [[dr, P0], [dg, P1], [db, P2]]) {
-      if (dd < -1e-6) sc = Math.min(sc, -b0 / dd); else if (dd > 1e-6) sc = Math.min(sc, (1 - b0) / dd);
-    }
+    if (dr < -1e-6) sc = Math.min(sc, -P0 / dr); else if (dr > 1e-6) sc = Math.min(sc, (1 - P0) / dr);
+    if (dg < -1e-6) sc = Math.min(sc, -P1 / dg); else if (dg > 1e-6) sc = Math.min(sc, (1 - P1) / dg);
+    if (db < -1e-6) sc = Math.min(sc, -P2 / db); else if (db > 1e-6) sc = Math.min(sc, (1 - P2) / db);
     let gr = P0 + dr * sc, gg = P1 + dg * sc, gb = P2 + db * sc;
     if (!lit && light && need > cov && y < 0.4) {                     // dark foliage/flowers on light paper: lean on saturation
       // light gaps wash colours out, so push the glyph toward a fully saturated version of the hue
@@ -590,21 +629,23 @@ function draw(frame) {
       gb += (((tb / mx) * 0.35 + (tb - mn) * sp) * v - gb) * k;
     }
     if (lit) {                                                // behind marked text: same glyph colour, pulled toward the background
-      gr = bg[0] + (gr - bg[0]) * keep; gg = bg[1] + (gg - bg[1]) * keep; gb = bg[2] + (gb - bg[2]) * keep;
+      gr = bg0 + (gr - bg0) * keep; gg = bg1 + (gg - bg1) * keep; gb = bg2 + (gb - bg2) * keep;
     }
     const pr = gr * 255 | 0, pg = gg * 255 | 0, pb = gb * 255 | 0;
     const rgbBits = (pb << 16) | (pg << 8) | pr;
-    let o0 = (r * CH) * W + c * CW, mi = 0;
-    for (let yy = 0; yy < CH; yy++, o0 += W) {
-      for (let x = 0; x < CW; x++, mi++) {
-        const v = m[mi];
-        if (v) px32[o0 + x] = (v << 24) | rgbBits;               // alpha = glyph coverage
-      }
-    }
+    const o0 = (r * CH) * W + c * CW, g = INK[ch], off = g.off, ga = g.a;
+    for (let k = 0; k < off.length; k++) px32[o0 + off[k]] = ga[k] | rgbBits;   // alpha = glyph coverage
   }
   actx.putImageData(img, 0, 0);
+  if (!(PA > 0) && !(settings.glow > 0)) {
+    // plain background: paint the background colour, then the glyphs.
+    // (Keep the visible canvas opaque: leaving the gaps transparent over a CSS background makes the browser blend
+    // the soft glyph edges itself, and the colours come out noticeably washed out.)
+    ctx.fillStyle = settings.bg; ctx.fillRect(0, 0, W, H);
+    ctx.drawImage(ascii, 0, 0);
+    return;
+  }
   ctx.fillStyle = settings.bg; ctx.fillRect(0, 0, W, H);
-  if (document.documentElement.style.background !== settings.bg) document.documentElement.style.background = view.style.background = settings.bg;
   if (PA > 0) {                                                // soft, blurred colour wash behind the glyphs
     pctx.putImageData(pimg, 0, 0);
     ctx.imageSmoothingEnabled = true; ctx.drawImage(paperCv, 0, 0, W, H);
@@ -626,7 +667,112 @@ function draw(frame) {
 }
 
 // ================================================================ run
+if (env.ink) { inkBoxes = env.ink.boxes; elBoxes = env.ink.elBoxes; }   // so the very first frame already clears around text
+// A saved frame: every cell's colour (shading already applied) + whether it's sky, 4 bytes per cell.
+// The worker sends one now and then; the page keeps the latest for the next page's stand-in.
+const FRAME_SCALE = 200;                                       // colour byte = value * 200 (shaded colours can go a bit past 1)
+function saveFrame() {
+  const out = new Uint8Array(N * 4);
+  for (let i = 0, j = 0, q = 0; i < N; i++, j += 3, q += 4) {
+    const sh = 1 + 0.5 * (lum[i] - 0.55);
+    out[q] = Math.min(255, rgb[j] * sh * FRAME_SCALE + 0.5); out[q + 1] = Math.min(255, rgb[j + 1] * sh * FRAME_SCALE + 0.5);
+    out[q + 2] = Math.min(255, rgb[j + 2] * sh * FRAME_SCALE + 0.5); out[q + 3] = isSky[i];
+  }
+  return out;
+}
+function loadFrame(d) {
+  for (let i = 0, j = 0, q = 0; i < N; i++, j += 3, q += 4) {
+    rgb[j] = d[q] / FRAME_SCALE; rgb[j + 1] = d[q + 1] / FRAME_SCALE; rgb[j + 2] = d[q + 2] / FRAME_SCALE;
+    lum[i] = 0.55; isSky[i] = d[q + 3];                       // lum 0.55 = no extra shading (it's baked into the colour)
+  }
+}
+
+FADE = env.playIntro ? 0 : 1;
+if (env.once) {                                                // a single still frame (the page's stand-in while the worker starts)
+  const t = (Date.now() - env.visitStart) / 1000, saved = env.saved;
+  // drawing the previous page's last frame skips building the sky and field, the slow part. The pale areas around
+  // this page's text are still worked out fresh, since draw() does that from the saved colours.
+  if (saved && saved.cols === colsFor(env.vw, env.vh) && saved.data.length === saved.cols * ROWS * 4) { setup(true); loadFrame(saved.data); }
+  else { setup(); scene(t, false); }
+  draw(Math.floor(t * FPS));
+  return { handle() {} };
+}
 setup();
+const raf = typeof requestAnimationFrame === "function" ? requestAnimationFrame : (cb) => setTimeout(() => cb(performance.now()), 1000 / 60);
+let lastDraw = -1e9, ready = false, introStart = 0, framesDrawn = 0;
+function tick(now) {
+  if (now - lastDraw >= 1000 / FPS - 2) {
+    lastDraw = now;
+    const t = (Date.now() - env.visitStart) / 1000;
+    // the fade-in's clock starts at the first frame actually drawn (building the field can take a good part of a
+    // second, and a clock started at page load would have the fade mostly over before anything appeared)
+    if (env.playIntro) { if (!introStart) introStart = Date.now(); FADE = smoothstep(0, 1.2, (Date.now() - introStart) / 1000); }
+    scene(t); draw(Math.floor(t * FPS));
+    if (!ready) { ready = true; notify({ type: "ready" }); }
+    if (env.saveFrames && FADE >= 1 && ++framesDrawn % 12 === 1) { const data = saveFrame(); notify({ type: "frame", cols: COLS, data }, [data.buffer]); }
+  }
+  if (!REDUCED) raf(tick);
+}
+const still = () => draw(lastFrame);                           // reduced motion: redraw only when something changed
+if (REDUCED) { FADE = 1; scene(5, false); draw(0); ready = true; notify({ type: "ready" }); } else tick(performance.now());
+
+let resizeTimer = 0;
+// messages from the page
+function handle(m) {
+  if (m.type === "view") {                                     // scrolled or resized (sizes in CSS px)
+    const resized = m.vw !== env.vw || m.vh !== env.vh;
+    env.vw = m.vw; env.vh = m.vh; env.sx = m.sx; env.sy = m.sy;
+    if (resized) {                                             // rebuild when the window shape changes a lot
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => {
+        if (Math.abs(colsFor(env.vw, env.vh) - COLS) > 4) { setup(); if (REDUCED) { scene(5, false); draw(0); } }
+      }, 400);
+    }
+    if (REDUCED) still();
+  } else if (m.type === "ink") {                               // text moved: new letter / element boxes
+    inkBoxes = m.boxes; elBoxes = m.elBoxes; inkVersion++;
+    if (REDUCED) still();
+  } else if (m.type === "settings") {
+    Object.assign(settings, m.settings);
+    if (REDUCED) still();
+  }
+}
+return { handle };
+}
+
+// ================================================================ worker side
+if (IN_WORKER) {
+  let r = null;
+  self.onmessage = (e) => {
+    const m = e.data;
+    if (m.type === "init") { Object.assign(settings, m.settings); r = createRenderer(m.canvas, m.env, (msg, transfer) => self.postMessage(msg, transfer || [])); }
+    else if (r) r.handle(m);
+  };
+  return;
+}
+
+// ================================================================ page side
+const REDUCED = matchMedia("(prefers-reduced-motion: reduce)").matches;
+let view = document.getElementById("ascii-bg");
+if (!view) {
+  view = document.createElement("canvas"); view.id = "ascii-bg";
+  document.body.prepend(view);
+}
+const styleCanvas = (cv) => {
+  cv.setAttribute("aria-hidden", "true");
+  Object.assign(cv.style, {
+    position: "fixed", inset: "0", width: "100vw", height: "100vh", display: "block",
+    objectFit: "cover", zIndex: "-1", pointerEvents: "none", background: settings.bg,
+  });
+  cv.style.height = "100dvh";
+};
+styleCanvas(view);
+// a z-index:-1 canvas sits under <body>'s own background, so keep body transparent and paint <html> instead
+document.body.style.background = "transparent";
+document.documentElement.style.background = settings.bg;
+// hide the browser's own highlight only while this script is running (see ::selection in style.css)
+document.documentElement.classList.toggle("ascii-select", !!settings.selectColor);
+
 // One clock per visit (stored for this tab), so moving between pages continues the scene instead of restarting it,
 // and the fade-in only plays when the visit starts on the home page.
 const CLOCK_KEY = "asciiFieldStart";
@@ -636,27 +782,251 @@ const nav = performance.getEntriesByType && performance.getEntriesByType("naviga
 const reloaded = !!nav && nav.type === "reload";               // the visitor hit refresh (clicking a link is "navigate")
 const playIntro = (!visitStart || reloaded) && (settings.introPaths || []).includes(location.pathname);
 if (!visitStart) { visitStart = Date.now(); try { sessionStorage.setItem(CLOCK_KEY, String(visitStart)); } catch (e) {} }
-const introStart = performance.now();
-FADE = playIntro ? 0 : 1;
-let lastDraw = -1e9;
-function tick(now) {
-  if (now - lastDraw >= 1000 / FPS - 2) {
-    lastDraw = now;
-    const t = (Date.now() - visitStart) / 1000;
-    if (playIntro) FADE = smoothstep(0, 1.2, (now - introStart) / 1000);
-    scene(t); draw(Math.floor(t * FPS));
-  }
-  if (!REDUCED) requestAnimationFrame(tick);
-}
-if (REDUCED) { FADE = 1; scene(5); draw(0); } else tick(performance.now());   // first frame now, so the page never shows without it
+const viewMsg = () => ({ type: "view", vw: innerWidth, vh: innerHeight, sx: scrollX, sy: scrollY });
+const env = { reduced: REDUCED, visitStart, playIntro, vw: innerWidth, vh: innerHeight, sx: scrollX, sy: scrollY };
 
-if (REDUCED) addEventListener("scroll", () => draw(0), { passive: true });   // keep the light area under the text
-
-let resizeTimer = 0;                                           // rebuild when the window shape changes a lot
-addEventListener("resize", () => {
-  clearTimeout(resizeTimer);
-  resizeTimer = setTimeout(() => {
-    if (Math.abs(colsFor() - COLS) > 4) { setup(); if (REDUCED) { scene(5); draw(0); } }
-  }, 400);
+// ---- live settings from the console: window.asciiField.wind = 2, ...
+let send = () => {};
+window.asciiField = new Proxy(settings, {
+  set(t, k, v) {
+    t[k] = v;
+    if (k === "bg") document.documentElement.style.background = view.style.background = v;
+    if (k === "selectColor") document.documentElement.classList.toggle("ascii-select", !!v);
+    if (/^select|^bg$|^sky(Flicker|Groups)$/.test(k)) paintSel(true);
+    send({ type: "settings", settings: { [k]: v } });
+    if (k === "letterSelector" || k === "lightSelector" || k === "lightShape") markInk();
+    return true;
+  },
 });
+
+// ---- letters: the ink box of every visible character, in document coordinates (rebuilt when layout changes)
+const inkCtx = document.createElement("canvas").getContext("2d"), inkCache = new Map();
+function inkOf(font, ch) {                                    // glyph ink bounds relative to its pen position and line top
+  const key = font + "\u0000" + ch;
+  let m = inkCache.get(key);
+  if (!m) {
+    inkCtx.font = font;
+    const t = inkCtx.measureText(ch);
+    // [left, right, ascent, descent] of the ink around the baseline, plus the font's own ascent/descent
+    m = [t.actualBoundingBoxLeft, t.actualBoundingBoxRight, t.actualBoundingBoxAscent, t.actualBoundingBoxDescent, t.fontBoundingBoxAscent, t.fontBoundingBoxDescent];
+    inkCache.set(key, m);
+  }
+  return m;
+}
+function collectInk() {
+  const boxes = [], elBoxes = [];
+  const sx = scrollX, sy = scrollY, range = document.createRange();
+  if (settings.lightShape === "letters") {
+    const roots = settings.letterSelector ? document.querySelectorAll(settings.letterSelector) : [];
+    for (const root of roots) {
+      const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+        const txt = n.nodeValue, el = n.parentElement;
+        if (!txt.trim() || !el || el.closest("script, style, audio, video")) continue;
+        const cs = getComputedStyle(el);
+        if (cs.visibility === "hidden" || cs.display === "none") continue;
+        const font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+        for (let k = 0; k < txt.length; k++) {
+          const ch = txt[k];
+          if (ch === " " || ch === "\n" || ch === "\t" || ch === "\u00a0") continue;
+          range.setStart(n, k); range.setEnd(n, k + 1);
+          const r = range.getBoundingClientRect();
+          if (!r.width && !r.height) continue;
+          const [il, ir, ia, id, fa, fd] = inkOf(font, ch);
+          const base = r.top + (r.height - fa - fd) / 2 + fa;   // baseline: the font's ascent+descent sits centred in the char's box
+          boxes.push(r.left - il + sx, base - ia + sy, r.left + ir + sx, base + id + sy);
+        }
+      }
+      for (const ic of root.querySelectorAll("i[class*='fa'], svg")) {   // icon fonts / svg icons count as letters too
+        const r = ic.getBoundingClientRect();
+        if (r.width) boxes.push(r.left + sx, r.top + sy, r.right + sx, r.bottom + sy);
+      }
+    }
+  } else if (settings.lightSelector) {
+    for (const el of document.querySelectorAll(settings.lightSelector)) {
+      const b = el.getBoundingClientRect();
+      if (b.width) elBoxes.push(b.left + sx, b.top + sy, b.right + sx, b.bottom + sy);
+    }
+  }
+  return { type: "ink", boxes, elBoxes };
+}
+
+// ---- selection: the selected lines as rectangles in document coordinates
+function collectSel() {
+  const rects = [], sel = document.getSelection();
+  if (settings.selectColor && sel && !sel.isCollapsed && sel.rangeCount) {
+    const sx = scrollX, sy = scrollY, sub = document.createRange();
+    for (let k = 0; k < sel.rangeCount; k++) {
+      const rg = sel.getRangeAt(k), root = rg.commonAncestorContainer;
+      // only the text itself (whole-element boxes would paint margins, or the entire page after select-all)
+      const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      for (let n = root.nodeType === 3 ? root : walk.nextNode(); n; n = root.nodeType === 3 ? null : walk.nextNode()) {
+        if (!n.nodeValue.trim() || !rg.intersectsNode(n)) continue;
+        const el = n.parentElement;
+        if (!el || el.closest("script, style, audio, video")) continue;
+        sub.selectNodeContents(n);
+        if (n === rg.startContainer) sub.setStart(n, rg.startOffset);
+        if (n === rg.endContainer) sub.setEnd(n, rg.endOffset);
+        for (const b of sub.getClientRects()) if (b.width) rects.push(b.left + sx, b.top + sy, b.right + sx, b.bottom + sy);
+      }
+    }
+  }
+  return { rects };
+}
+
+// ---- selected text: drawn right here on the page, on a transparent canvas lined up exactly over the field, so the
+// highlight changes in the same frame as the browser's own selection instead of waiting on the renderer
+const selCv = document.createElement("canvas");
+styleCanvas(selCv); selCv.style.background = "transparent";
+view.after(selCv);
+const sctx = selCv.getContext("2d");
+// each glyph's inked pixels as (x, y, coverage)
+const SEL_GLYPHS = MASKS.map((m) => {
+  const xs = [], ys = [], as = [];
+  for (let k = 0; k < m.length; k++) if (m[k]) { xs.push(k % CW); ys.push((k / CW) | 0); as.push(m[k] / 255); }
+  return { x: Uint8Array.from(xs), y: Uint8Array.from(ys), a: Float32Array.from(as) };
+});
+let selCols = 0, selMask = new Uint8Array(0), selRects = [], selTimer = 0;
+function selGeometry(cols) {                                   // the renderer's grid (it only rebuilds after a big resize)
+  if (cols === selCols) return;
+  selCols = cols; selCv.width = cols * CW; selCv.height = ROWS * CH;   // (resizing also clears it)
+  selMask = new Uint8Array(cols * ROWS);
+  paintSel(true);
+}
+// all = also redraw cells that stayed selected (for the slow twinkle); otherwise only the area that changed
+function paintSel(all = false) {
+  const COLS = selCols, N = COLS * ROWS, W = COLS * CW, H = ROWS * CH, next = new Uint8Array(N);
+  if (settings.selectColor && selRects.length) {
+    const vw = innerWidth, vh = innerHeight, s = Math.max(vw / W, vh / H), sx = scrollX, sy = scrollY;
+    const ox = (vw - W * s) / 2, oy = (vh - H * s) / 2, cw = CW * s, chh = CH * s, pad = settings.selectPad || 0;
+    for (let k = 0; k < selRects.length; k += 4) {
+      const left = selRects[k] - sx, top = selRects[k + 1] - sy, right = selRects[k + 2] - sx, bottom = selRects[k + 3] - sy;
+      if (bottom < 0 || top > vh || right < 0 || left > vw) continue;
+      const c0 = Math.max(0, Math.floor((left - pad - ox) / cw)), c1 = Math.min(COLS - 1, Math.floor((right + pad - ox) / cw));
+      const r0 = Math.max(0, Math.floor((top - pad - oy) / chh)), r1 = Math.min(ROWS - 1, Math.floor((bottom + pad - oy) / chh));
+      for (let r = r0; r <= r1; r++) next.fill(1, r * COLS + c0, r * COLS + c1 + 1);
+    }
+  }
+  // the rectangle that needs redrawing
+  let r0 = ROWS, r1 = -1, c0 = COLS, c1 = -1, any = false;
+  for (let i = 0, r = 0, c = 0; i < N; i++, c++) {
+    if (c === COLS) { c = 0; r++; }
+    const a = next[i], b = selMask[i];
+    any = any || a === 1;
+    if ((a || b) && (all || a !== b)) { if (r < r0) r0 = r; if (r > r1) r1 = r; if (c < c0) c0 = c; if (c > c1) c1 = c; }
+  }
+  selMask = next;
+  clearTimeout(selTimer);
+  const sf = Math.max(1, settings.skyFlicker | 0), ng = Math.max(0, settings.skyGroups | 0);
+  if (any && !REDUCED) selTimer = setTimeout(() => paintSel(true), Math.max(1, ng ? sf / ng : 1) * 1000 / FPS);
+  if (r1 < 0) return;
+  const dw = (c1 - c0 + 1) * CW, dh = (r1 - r0 + 1) * CH, im = sctx.createImageData(dw, dh), px = new Uint32Array(im.data.buffer);
+  const SC = hex(settings.selectColor || "#000000"), bg = hex(settings.bg);
+  const bgBits = (0xff000000 | (Math.round(bg[2] * 255) << 16) | (Math.round(bg[1] * 255) << 8) | Math.round(bg[0] * 255)) >>> 0;
+  const lvl = Math.max(1, Math.min(BCOV.length - 1, settings.selectLevel | 0)), noise = Math.max(0, settings.selectNoise || 0);
+  const frame = REDUCED ? 0 : Math.floor((Date.now() - visitStart) / 1000 * FPS);
+  for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
+    if (!next[r * COLS + c]) continue;                         // left transparent: the field shows through
+    const o0 = (r - r0) * CH * dw + (c - c0) * CW;
+    for (let yy = 0; yy < CH; yy++) px.fill(bgBits, o0 + yy * dw, o0 + yy * dw + CW);   // opaque cell, so colours come out exact
+    // same slow, staggered twinkle as the sky
+    const phase = ng ? Math.floor((hash3(r, c, 9) % ng) * sf / ng) : hash3(r, c, 5) % sf;
+    const gi = Math.floor((frame + phase) / sf), g = SEL_GLYPHS[START[lvl] + hash3(r, c, gi) % COUNT[lvl]];
+    const jit = noise * ((hash3(r, c, gi + 31337) % 1001) / 500 - 1);   // -noise..+noise, mean 0
+    const cr = clamp(SC[0] + jit), cg = clamp(SC[1] + jit), cb = clamp(SC[2] + jit);
+    for (let k = 0; k < g.a.length; k++) {
+      const a = g.a[k];
+      px[o0 + g.y[k] * dw + g.x[k]] = (0xff000000 | (((bg[2] + (cb - bg[2]) * a) * 255 + 0.5) << 16) |
+        (((bg[1] + (cg - bg[1]) * a) * 255 + 0.5) << 8) | ((bg[0] + (cr - bg[0]) * a) * 255 + 0.5)) >>> 0;
+    }
+  }
+  sctx.putImageData(im, c0 * CW, r0 * CH);
+}
+selGeometry(colsFor(innerWidth, innerHeight));               // what the renderer will start with
+
+// ---- the previous page's last frame (for this page's stand-in), and saving this page's for the next one
+const FRAME_KEY = "asciiFieldFrame";
+let latestFrame = null;
+function readSaved() {
+  try {
+    const v = sessionStorage.getItem(FRAME_KEY);
+    if (!v) return null;
+    const cut = v.indexOf(":"), bin = atob(v.slice(cut + 1)), data = new Uint8Array(bin.length);
+    for (let k = 0; k < bin.length; k++) data[k] = bin.charCodeAt(k);
+    return { cols: +v.slice(0, cut), data };
+  } catch (e) { return null; }
+}
+function storeFrame() {
+  if (!latestFrame) return;
+  try {
+    const d = latestFrame.data, parts = [];
+    for (let k = 0; k < d.length; k += 0x8000) parts.push(String.fromCharCode.apply(null, d.subarray(k, k + 0x8000)));
+    sessionStorage.setItem(FRAME_KEY, latestFrame.cols + ":" + btoa(parts.join("")));
+  } catch (e) {}
+}
+addEventListener("pagehide", storeFrame);
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") storeFrame(); });
+const fromRenderer = (m) => {
+  if (!m) return;
+  if (m.type === "geometry") selGeometry(m.cols);
+  else if (m.type === "frame") latestFrame = m;
+};
+
+// ---- start the renderer: in a worker if the browser allows it, else right here on the page
+env.ink = collectInk();
+let worker = null;
+const runHere = () => {
+  worker = null;
+  const r = createRenderer(view, { ...env, vw: innerWidth, vh: innerHeight, sx: scrollX, sy: scrollY, ink: collectInk() }, fromRenderer);
+  send = (m) => r.handle(m);
+};
+const canOffscreen = () => {
+  try { return !!SCRIPT_URL && typeof Worker !== "undefined" && "transferControlToOffscreen" in view && !!new OffscreenCanvas(1, 1).getContext("2d"); }
+  catch (e) { return false; }
+};
+if (canOffscreen()) {
+  try {
+    // start the worker first, so it builds the field while the page draws its stand-in
+    worker = new Worker(SCRIPT_URL);
+    const off = view.transferControlToOffscreen();
+    let ok = false, snap = null;
+    const dropSnap = () => { if (snap) setTimeout(() => snap.remove(), 100); };   // a beat for the worker's frame to reach the screen
+    worker.onmessage = (e) => {
+      const m = e.data;
+      if (m && m.type === "ready" && !ok) { ok = true; dropSnap(); }
+      fromRenderer(m);
+    };
+    worker.onerror = () => {                                   // worker failed before its first frame: carry on here instead
+      if (ok) return;
+      worker.terminate();
+      const fresh = document.createElement("canvas"); fresh.id = "ascii-bg"; styleCanvas(fresh);
+      view.replaceWith(fresh); view = fresh;
+      runHere(); if (snap) snap.remove();
+    };
+    worker.postMessage({ type: "init", canvas: off, env: { ...env, saveFrames: true }, settings }, [off]);
+    send = (m) => worker.postMessage(m);
+    // the worker needs a moment, so draw one still frame here meanwhile (on a stand-in canvas laid over the real
+    // one): the page never shows without its background. Not when the fade-in plays: that starts from blank anyway.
+    if (!playIntro) {
+      snap = document.createElement("canvas"); styleCanvas(snap); view.after(snap);
+      createRenderer(snap, { ...env, once: true, saved: readSaved() }, () => {});
+    }
+  } catch (e) { worker = null; }
+}
+if (!worker) runHere();
+
+// ---- keep everything up to date
+const once = (fn) => { let queued = false; return () => { if (queued) return; queued = true; requestAnimationFrame(() => { queued = false; fn(); }); }; };
+const markSel = () => { selRects = collectSel().rects; paintSel(); };   // straight away, no waiting for a frame
+const markInk = once(() => { inkCache.clear(); send(collectInk()); markSel(); });
+if (document.fonts) { document.fonts.ready.then(markInk); document.fonts.addEventListener("loadingdone", markInk); }
+addEventListener("load", markInk);
+addEventListener("resize", () => { send(viewMsg()); paintSel(true); markInk(); });
+addEventListener("scroll", () => { send(viewMsg()); if (selRects.length) paintSel(); }, { passive: true });
+document.addEventListener("selectionchange", markSel);
+if (window.ResizeObserver) {                                  // text moved or reflowed (images loading, fonts swapping, ...)
+  const ro = new ResizeObserver(markInk);
+  ro.observe(document.body);
+  if (settings.letterSelector) document.querySelectorAll(settings.letterSelector).forEach((el) => ro.observe(el));
+}
 })();

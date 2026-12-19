@@ -44,6 +44,11 @@ body {
   text-shadow: 0 0 6px var(--halo), 0 0 14px var(--halo);
 }
 
+/* Selected text: no browser highlight; the ASCII field behind it changes colour instead
+   (selectColor in assets/js/field-background.js). The class is only added while that script runs,
+   so if it ever fails to load, the normal highlight comes back. */
+.ascii-select ::selection { background: transparent; color: inherit; }
+
 /* Line breaking: no lone word on a paragraph's last line; headings split into even lines. */
 p, li, figcaption { text-wrap: pretty; }
 h1, h2, h3, h4, h5, h6, .project-list a { text-wrap: balance; }
@@ -68,7 +73,8 @@ h1, h2, h3, h4, h5, h6, .site-title, .site-nav a, .project-list a {
   color: var(--ink); text-decoration: none;
   margin: 0 1.2rem;
 }
-.site-nav a:hover, .site-nav a.active { text-decoration: underline; text-underline-offset: 6px; text-decoration-thickness: 2px; }
+.site-nav a.active { text-decoration: underline; text-underline-offset: 6px; text-decoration-thickness: 2px; }   /* underline = current page */
+.site-nav a:hover { color: var(--link); }   /* black links turn red on hover, like everywhere else */
 
 .content {
   width: min(var(--width), calc(100% - 3rem));
@@ -82,6 +88,7 @@ h1, h2, h3, h4, h5, h6, .site-title, .site-nav a, .project-list a {
 .content h2 { font-size: 1.625rem; }
 .content h3 { font-size: var(--size-heading); }
 .content a { color: var(--link); text-decoration-thickness: 1px; text-underline-offset: 3px; }
+.content a:hover { text-decoration-thickness: 2px; }   /* already red, so hover just thickens the underline */
 .content img { max-width: 100%; height: auto; }
 .content figure { margin: 1.5em 0; }
 .content figcaption { color: var(--muted); font-size: var(--size-small); line-height: 1.4; margin-top: 0.4em; }
@@ -100,6 +107,7 @@ h1, h2, h3, h4, h5, h6, .site-title, .site-nav a, .project-list a {
 .project-list { list-style: none; padding: 0; margin: 0; }
 .project-list li { margin-bottom: 1.6rem; }
 .project-list a { color: var(--ink); font-size: var(--size-heading); line-height: 1.25; }
+.project-list a:hover { color: var(--link); }   /* black links turn red on hover, like the GitHub/LinkedIn icons */
 .project-list p { margin: 0.25rem 0 0; font-size: var(--size-small); line-height: 1.4; color: var(--muted); }
 
 /* GitHub / LinkedIn icons at the end of the menu row (links come from _config.yml) */
