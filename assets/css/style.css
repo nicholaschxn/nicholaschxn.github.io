@@ -5,7 +5,6 @@
   --text: #111314;         /* body text — Black */
   --muted: #111314;        /* dates, captions — Black */
   --link: #a62c37;         /* links — Carmine Red */
-  --halo: rgba(240, 248, 252, 0.9);   /* soft glow behind text so it reads over the glyphs */
   --width: 640px;
   /* page spacing */
   --header-top: clamp(2.5rem, 9vh, 5rem);  /* space above your name (grows with window height, between 40 and 80px) */
@@ -41,7 +40,6 @@ body {
   min-height: 100vh;
   display: flex;
   flex-direction: column;
-  text-shadow: 0 0 6px var(--halo), 0 0 14px var(--halo);
 }
 
 /* Selected text: no browser highlight; the ASCII field behind it changes colour instead

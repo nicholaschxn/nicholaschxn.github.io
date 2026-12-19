@@ -886,16 +886,22 @@ const SEL_GLYPHS = MASKS.map((m) => {
   for (let k = 0; k < m.length; k++) if (m[k]) { xs.push(k % CW); ys.push((k / CW) | 0); as.push(m[k] / 255); }
   return { x: Uint8Array.from(xs), y: Uint8Array.from(ys), a: Float32Array.from(as) };
 });
-let selCols = 0, selMask = new Uint8Array(0), selRects = [], selTimer = 0;
+// Per cell: is it selected (selMask), and which glyph is drawn there (selGi, -1 = none). The pixels live in one
+// canvas-sized buffer that is kept between paints, so each paint only rewrites the cells that actually changed.
+let selCols = 0, selMask = new Uint8Array(0), selNext = new Uint8Array(0), selGi = new Int32Array(0);
+let selImg = null, selPx = null, selRects = [], selTimer = 0;
 function selGeometry(cols) {                                   // the renderer's grid (it only rebuilds after a big resize)
   if (cols === selCols) return;
   selCols = cols; selCv.width = cols * CW; selCv.height = ROWS * CH;   // (resizing also clears it)
-  selMask = new Uint8Array(cols * ROWS);
+  selMask = new Uint8Array(cols * ROWS); selNext = new Uint8Array(cols * ROWS); selGi = new Int32Array(cols * ROWS).fill(-1);
+  selImg = selPx = null;                                       // allocated the first time something is selected
   paintSel(true);
 }
-// all = also redraw cells that stayed selected (for the slow twinkle); otherwise only the area that changed
+// all = redraw every selected cell (after a colour/settings change); otherwise only cells that were added, removed,
+// or whose twinkle glyph changed since the last paint
 function paintSel(all = false) {
-  const COLS = selCols, N = COLS * ROWS, W = COLS * CW, H = ROWS * CH, next = new Uint8Array(N);
+  const COLS = selCols, N = COLS * ROWS, W = COLS * CW, H = ROWS * CH, next = selNext;
+  next.fill(0);
   if (settings.selectColor && selRects.length) {
     const vw = innerWidth, vh = innerHeight, s = Math.max(vw / W, vh / H), sx = scrollX, sy = scrollY;
     const ox = (vw - W * s) / 2, oy = (vh - H * s) / 2, cw = CW * s, chh = CH * s, pad = settings.selectPad || 0;
@@ -907,40 +913,45 @@ function paintSel(all = false) {
       for (let r = r0; r <= r1; r++) next.fill(1, r * COLS + c0, r * COLS + c1 + 1);
     }
   }
-  // the rectangle that needs redrawing
-  let r0 = ROWS, r1 = -1, c0 = COLS, c1 = -1, any = false;
-  for (let i = 0, r = 0, c = 0; i < N; i++, c++) {
-    if (c === COLS) { c = 0; r++; }
-    const a = next[i], b = selMask[i];
-    any = any || a === 1;
-    if ((a || b) && (all || a !== b)) { if (r < r0) r0 = r; if (r > r1) r1 = r; if (c < c0) c0 = c; if (c > c1) c1 = c; }
-  }
-  selMask = next;
-  clearTimeout(selTimer);
   const sf = Math.max(1, settings.skyFlicker | 0), ng = Math.max(0, settings.skyGroups | 0);
-  if (any && !REDUCED) selTimer = setTimeout(() => paintSel(true), Math.max(1, ng ? sf / ng : 1) * 1000 / FPS);
-  if (r1 < 0) return;
-  const dw = (c1 - c0 + 1) * CW, dh = (r1 - r0 + 1) * CH, im = sctx.createImageData(dw, dh), px = new Uint32Array(im.data.buffer);
   const SC = hex(settings.selectColor || "#000000"), bg = hex(settings.bg);
   const bgBits = (0xff000000 | (Math.round(bg[2] * 255) << 16) | (Math.round(bg[1] * 255) << 8) | Math.round(bg[0] * 255)) >>> 0;
   const lvl = Math.max(1, Math.min(BCOV.length - 1, settings.selectLevel | 0)), noise = Math.max(0, settings.selectNoise || 0);
   const frame = REDUCED ? 0 : Math.floor((Date.now() - visitStart) / 1000 * FPS);
-  for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
-    if (!next[r * COLS + c]) continue;                         // left transparent: the field shows through
-    const o0 = (r - r0) * CH * dw + (c - c0) * CW;
-    for (let yy = 0; yy < CH; yy++) px.fill(bgBits, o0 + yy * dw, o0 + yy * dw + CW);   // opaque cell, so colours come out exact
-    // same slow, staggered twinkle as the sky
-    const phase = ng ? Math.floor((hash3(r, c, 9) % ng) * sf / ng) : hash3(r, c, 5) % sf;
-    const gi = Math.floor((frame + phase) / sf), g = SEL_GLYPHS[START[lvl] + hash3(r, c, gi) % COUNT[lvl]];
-    const jit = noise * ((hash3(r, c, gi + 31337) % 1001) / 500 - 1);   // -noise..+noise, mean 0
-    const cr = clamp(SC[0] + jit), cg = clamp(SC[1] + jit), cb = clamp(SC[2] + jit);
-    for (let k = 0; k < g.a.length; k++) {
-      const a = g.a[k];
-      px[o0 + g.y[k] * dw + g.x[k]] = (0xff000000 | (((bg[2] + (cb - bg[2]) * a) * 255 + 0.5) << 16) |
-        (((bg[1] + (cg - bg[1]) * a) * 255 + 0.5) << 8) | ((bg[0] + (cr - bg[0]) * a) * 255 + 0.5)) >>> 0;
+  let r0 = ROWS, r1 = -1, c0 = COLS, c1 = -1, any = false;     // the rectangle that changed
+  for (let i = 0, r = 0, c = 0; i < N; i++, c++) {
+    if (c === COLS) { c = 0; r++; }
+    const a = next[i], b = selMask[i];
+    if (!a && !b) continue;
+    const o0 = r * CH * W + c * CW;
+    if (!a) {                                                  // no longer selected: back to transparent, the field shows through
+      if (selPx) for (let yy = 0; yy < CH; yy++) selPx.fill(0, o0 + yy * W, o0 + yy * W + CW);
+      selGi[i] = -1;
+    } else {
+      any = true;
+      // same slow, staggered twinkle as the sky
+      const phase = ng ? Math.floor((hash3(r, c, 9) % ng) * sf / ng) : hash3(r, c, 5) % sf;
+      const gi = Math.floor((frame + phase) / sf);
+      if (!all && b && gi === selGi[i]) continue;              // already showing this glyph
+      selGi[i] = gi;
+      if (!selPx) { selImg = sctx.createImageData(W, H); selPx = new Uint32Array(selImg.data.buffer); }
+      const g = SEL_GLYPHS[START[lvl] + hash3(r, c, gi) % COUNT[lvl]];
+      const jit = noise * ((hash3(r, c, gi + 31337) % 1001) / 500 - 1);   // -noise..+noise, mean 0
+      const cr = clamp(SC[0] + jit), cg = clamp(SC[1] + jit), cb = clamp(SC[2] + jit);
+      for (let yy = 0; yy < CH; yy++) selPx.fill(bgBits, o0 + yy * W, o0 + yy * W + CW);   // opaque cell, so colours come out exact
+      for (let k = 0; k < g.a.length; k++) {
+        const ak = g.a[k];
+        selPx[o0 + g.y[k] * W + g.x[k]] = (0xff000000 | (((bg[2] + (cb - bg[2]) * ak) * 255 + 0.5) << 16) |
+          (((bg[1] + (cg - bg[1]) * ak) * 255 + 0.5) << 8) | ((bg[0] + (cr - bg[0]) * ak) * 255 + 0.5)) >>> 0;
+      }
     }
+    if (r < r0) r0 = r; if (r > r1) r1 = r; if (c < c0) c0 = c; if (c > c1) c1 = c;
   }
-  sctx.putImageData(im, c0 * CW, r0 * CH);
+  selNext = selMask; selMask = next;                           // swap buffers (no new allocation per paint)
+  clearTimeout(selTimer);
+  // the twinkle: each tick only the cells whose glyph is due to change get redrawn
+  if (any && !REDUCED) selTimer = setTimeout(() => paintSel(), Math.max(1, ng ? sf / ng : 1) * 1000 / FPS);
+  if (r1 >= 0 && selImg) sctx.putImageData(selImg, 0, 0, c0 * CW, r0 * CH, (c1 - c0 + 1) * CW, (r1 - r0 + 1) * CH);
 }
 selGeometry(colsFor(innerWidth, innerHeight));               // what the renderer will start with
 
@@ -1017,12 +1028,15 @@ if (!worker) runHere();
 
 // ---- keep everything up to date
 const once = (fn) => { let queued = false; return () => { if (queued) return; queued = true; requestAnimationFrame(() => { queued = false; fn(); }); }; };
-const markSel = () => { selRects = collectSel().rects; paintSel(); };   // straight away, no waiting for a frame
+// selectionchange can fire several times per frame while dragging; work it out once, just before the next paint
+// (still the same frame as the browser's own selection update)
+const markSel = once(() => { selRects = collectSel().rects; paintSel(); });
+const repaintSel = once(() => paintSel());
 const markInk = once(() => { inkCache.clear(); send(collectInk()); markSel(); });
 if (document.fonts) { document.fonts.ready.then(markInk); document.fonts.addEventListener("loadingdone", markInk); }
 addEventListener("load", markInk);
 addEventListener("resize", () => { send(viewMsg()); paintSel(true); markInk(); });
-addEventListener("scroll", () => { send(viewMsg()); if (selRects.length) paintSel(); }, { passive: true });
+addEventListener("scroll", () => { send(viewMsg()); if (selRects.length) repaintSel(); }, { passive: true });
 document.addEventListener("selectionchange", markSel);
 if (window.ResizeObserver) {                                  // text moved or reflowed (images loading, fonts swapping, ...)
   const ro = new ResizeObserver(markInk);
