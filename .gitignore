@@ -5,3 +5,9 @@ _site/
 vendor/
 .DS_Store
 Gemfile.lock
+
+# Local-only (not published)
+.claude/
+.impeccable/
+PRODUCT.md
+README.md
