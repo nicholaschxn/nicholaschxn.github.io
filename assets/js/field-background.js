@@ -833,7 +833,16 @@ function buildLightMaskNow() {
 // than the letters the mouse is acting on, which is quick enough to do on every screen refresh.
 // (Selected text is drawn by the page itself, on its own overlay canvas.)
 let lastFrame = 0, blendBg = "", bgBits = 0;
-const mixRB = new Float64Array(257), mixG = new Float64Array(257);   // the background's share of a pixel, by how solid the ink is
+const mixRB = new Int32Array(257), mixG = new Int32Array(257);   // the background's share of a pixel, by how solid the ink is
+// The innermost loops are small functions of their own, and draw() goes a row at a time through row(): Safari never properly
+// speeds up one long loop inside a big function, and drew several times slower while the mouse was moving.
+function ink(px, o, off, a, rb, g8) {                          // ink over background, mixed here so the canvas stays opaque
+  for (let k = 0; k < off.length; k++) {
+    const v = a[k];
+    px[o + off[k]] = 0xff000000 | ((Math.imul(rb, v) + mixRB[v] | 0) >>> 8 & 0xff00ff) | ((Math.imul(g8, v) + mixG[v]) & 0xff00);
+  }
+}
+function wipe(px, o, off, bits) { for (let k = 0; k < off.length; k++) px[o + off[k]] = bits; }
 function draw(frame, touchedOnly = false) {
   lastFrame = frame;
   const bg = hex(settings.bg), bg0 = bg[0], bg1 = bg[1], bg2 = bg[2];
@@ -870,7 +879,7 @@ function draw(frame, touchedOnly = false) {
   drawBox = hotBox;                                            // letters whose colour is fading still need a look next time
   if (!box) return;
   const [r0, r1, c0, c1] = box;
-  for (let r = r0; r <= r1; r++) for (let c = c0, i = r * COLS + c0; c <= c1; c++, i++) {
+  const row = (r) => { for (let c = c0, i = r * COLS + c0; c <= c1; c++, i++) {
     const inPatch = c >= lo[r] && c <= hi[r], ht = heat[i], sv = shove[i];
     // which shuffle of the glyphs this letter is on. Sky: slow, staggered twinkle instead of whole-sky jumps; touched: quick
     const gidx = ht > 0 || sv > 0.04 || sv < -0.04 ? 100000 + (frame >> 1) : isSky[i] ? (sf ? Math.floor((frame + skyPhase[i]) / sf) : 0) : fidx;
@@ -887,7 +896,7 @@ function draw(frame, touchedOnly = false) {
     const need = y < pY ? (pY - y) / roomDown : (y - pY) / roomUp;   // coverage needed
     const home = (r * CH) * W + c * CW, was = shown[i];
     if (need < minCov || (lit && keep <= 0)) {                 // blank
-      if (was >= 0) { const off = INK[was].off; for (let k = 0; k < off.length; k++) px32[home + off[k]] = bgBits; shown[i] = -1; }
+      if (was >= 0) { wipe(px32, home, INK[was].off, bgBits); shown[i] = -1; }
       continue;
     }
     let level = 1;
@@ -926,15 +935,12 @@ function draw(frame, touchedOnly = false) {
       o0 = yy * W + x;
     } else {
       if (was === ch && shownBits[i] === bits) continue;       // already on screen
-      if (was >= 0 && was !== ch) { const off = INK[was].off; for (let k = 0; k < off.length; k++) px32[home + off[k]] = bgBits; }
+      if (was >= 0 && was !== ch) { wipe(px32, home, INK[was].off, bgBits); }
       shown[i] = ch; shownBits[i] = bits;
     }
-    const { off, a } = INK[ch];                                // ink over background, mixed here so the canvas stays opaque
-    for (let k = 0; k < off.length; k++) {
-      const v = a[k];
-      px32[o0 + off[k]] = 0xff000000 | ((rb * v + mixRB[v]) >>> 8 & 0xff00ff) | ((g8 * v + mixG[v]) & 0xff00);
-    }
-  }
+    ink(px32, o0, INK[ch].off, INK[ch].a, rb, g8);
+  } };
+  for (let r = r0; r <= r1; r++) row(r);
   if (patch) {                                                 // remember this patch, to wipe it next time
     wasThrown = thrown;
     if (thrown) { lo.set(reach.lo); hi.set(reach.hi); } else { lo.fill(COLS); hi.fill(-1); }
