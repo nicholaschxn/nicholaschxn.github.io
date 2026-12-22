@@ -6,12 +6,55 @@
   <title>{% if page.title %}{{ page.title }} · {% endif %}{{ site.title }}</title>
   {% seo title=false %}
   {% include favicon.html %}
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Redaction:wght@400;700&family=EB+Garamond:wght@400;500;600&display=swap">
-  <!-- start fetching the title font right away, so your name doesn't blink while it loads -->
+  <!-- start fetching the title and body fonts right away, so your name doesn't blink and the text doesn't swap fonts while they load -->
+  {%- if site.look == 'framed' %}
+  <link rel="preload" href="{{ '/assets/fonts/swansea/swansea-bold.ttf' | relative_url }}" as="font" type="font/ttf" crossorigin>
+  <link rel="preload" href="{{ '/assets/fonts/swansea/swansea.ttf' | relative_url }}" as="font" type="font/ttf" crossorigin>
+  {%- else %}
   <link rel="preload" href="{{ '/assets/fonts/gyahegi.woff2' | relative_url }}" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="{{ '/assets/fonts/redaction-400-latin.woff2' | relative_url }}" as="font" type="font/woff2" crossorigin>
+  {%- endif %}
   <link rel="stylesheet" href="{{ '/assets/css/style.css' | relative_url }}?v={{ site.time | date: '%s' }}">
+  {%- if site.look == 'framed' %}
+  <link rel="stylesheet" href="{{ '/assets/css/framed.css' | relative_url }}?v={{ site.time | date: '%s' }}">
+  <!-- dark mode: runs before the page is drawn, so a dark page never flashes light. The choice is remembered. -->
+  <script>
+    (() => {
+      const root = document.documentElement;
+      const saved = () => { try { return localStorage.getItem("theme") === "dark"; } catch (e) { return false; } };
+      const nightScene = {{ site.night_scene | default: false }};   // set in the config
+      const setTheme = (dark) => {
+        root.dataset.theme = dark ? "dark" : "light";
+        root.toggleAttribute("data-night", dark && nightScene);
+      };
+      const apply = (dark) => {
+        setTheme(dark);
+        const b = document.querySelector(".theme-toggle");
+        if (b) b.setAttribute("aria-pressed", dark);
+        // the photo is drawn by field-background.js, so tell it: new background, day or night scene
+        if (window.asciiField) {
+          window.asciiField.bg = getComputedStyle(root).getPropertyValue("--photo-bg").trim();
+          window.asciiField.night = dark && nightScene ? 1 : 0;
+        }
+      };
+      setTheme(saved());
+      let fade = null;
+      document.addEventListener("click", (e) => {
+        if (!e.target.closest(".theme-toggle")) return;
+        const dark = root.dataset.theme !== "dark";
+        try { localStorage.setItem("theme", dark ? "dark" : "light"); } catch (e) {}
+        // crossfade the whole page, photo included; just switch if the browser can't or the visitor prefers less motion
+        if (!document.startViewTransition || matchMedia("(prefers-reduced-motion: reduce)").matches) return apply(dark);
+        root.classList.add("theme-fade");
+        const t = fade = document.startViewTransition(() => apply(dark));
+        t.ready.catch(() => {});                                // a quick second click cuts the first fade short
+        t.finished.finally(() => { if (fade === t) root.classList.remove("theme-fade"); });
+      });
+      document.addEventListener("DOMContentLoaded", () => apply(root.dataset.theme === "dark"));
+      addEventListener("pageshow", (e) => { if (e.persisted) apply(saved()); });   // came back with the Back button
+    })();
+  </script>
+  {%- endif %}
   <!-- don't show the page until the background has drawn its first frame (avoids a white flash between pages) -->
   <link rel="expect" href="#ascii-ready" blocking="render">
   {%- comment -%} MathJax is big, so it only loads on pages that contain math ($...$ or \( \)), or that set `math: true` in their front matter. {%- endcomment -%}
@@ -24,16 +67,30 @@
 </head>
 <body>
   <header class="site-header">
+    {%- if site.look == 'framed' %}
+    <a class="site-title" href="{{ '/' | relative_url }}">{{ site.title }}</a>
+    {%- else %}
     <div class="site-title">{{ site.title }}</div>
+    {%- endif %}
     {% include nav.html %}
   </header>
 
+  {%- if site.look == 'framed' and page.url == '/' %}
+  <!-- the framed home page is only the photo; the bio is on /about/.
+       field-background.js draws into #ascii-frame when it exists, instead of behind the whole page -->
+  <main class="home">
+    <div class="photo"><div id="ascii-frame"></div></div>
+  </main>
+  {%- else %}
   <main class="content">
     {{ content }}
   </main>
+  {%- endif %}
 
 
+  {%- unless site.look == 'framed' and page.url != '/' %}
   <script src="{{ '/assets/js/field-background.js' | relative_url }}?v={{ site.time | date: '%s' }}"></script>
+  {%- endunless %}
   <div id="ascii-ready" hidden></div>
 </body>
 </html>

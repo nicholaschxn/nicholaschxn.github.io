@@ -1,0 +1,1 @@
+I'm a third-year undergraduate at the [University of Chicago](https://www.uchicago.edu/){:target="_blank"} studying mathematics and computer science. I'm interested in machine learning, particularly representation learning, interpretability, and other areas with interesting math.

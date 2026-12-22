@@ -9,10 +9,18 @@ github: nicholaschxn
 linkedin: nicholasmchin
 email:
 
+# the design: "framed" = the photo on its own on the home page, bio on /about/.
+# Delete this line to go back to the old design (photo behind the text).
+look: framed
+
+# dark mode's picture: false = the daytime scene, true = the starry night scene
+# (restart the preview after changing this)
+night_scene: false
+
 # top navigation: add a line here to add a page to the menu
 nav:
-  - title: Home
-    url: /
+  - title: About
+    url: /about/
   - title: Projects
     url: /projects/
 

@@ -24,6 +24,7 @@ const settings = {
   flicker: 4,    // frames between glyph reshuffles (higher = calmer)
   skyFlicker: 24, // frames each sky glyph holds before changing (higher = calmer, 0 = still)
   skyGroups: 4,   // timing groups: 0 = every cell on its own clock, 1 = whole sky in sync, 4 = four random groups, ...
+  night: 0,      // 1 = night: starry sky, moonlit field (framed look: night_scene in the config turns it on for dark mode; needs a dark bg)
   bright: 1.0,   // overall brightness multiplier (lower it if text on top is hard to read)
   lightShape: "letters", // "letters" = clear only the cells right around each letter's ink; "box" = pale rectangle behind lightSelector elements
   letterSelector: ".site-header, .content",  // ("letters") text inside these clears the field around it
@@ -189,7 +190,7 @@ function setup(lite = false) {
   }
   for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++)
     DEPTH[r * COLS + c] = clamp((r + 0.5 - HOR[c]) / (ROWS - HOR[c]));
-  buildSky(); buildGround();
+  buildSky(); buildGround(); nightRGB = null;
   }
 
   W = COLS * CW; H = ROWS * CH;
@@ -413,11 +414,72 @@ function applyM(M, j) {
   rgb[j] = clamp(M[0] * r0 + M[1] * g0 + M[2] * b0); rgb[j + 1] = clamp(M[3] * r0 + M[4] * g0 + M[5] * b0); rgb[j + 2] = clamp(M[6] * r0 + M[7] * g0 + M[8] * b0);
 }
 
+// ================================================================ night (settings.night)
+// A slate-indigo sky full of stars, with a soft diagonal haze and a faint glow all along the hill.
+// Everything except the twinkle is worked out once, the first time night is shown.
+const BRIGHT_STARS = [                                         // [fraction of width, fraction of the way down to the hill, size]
+  [0.404, 0.112, 0.9], [0.518, 0.148, 0.6], [0.697, 0.169, 1.0], [0.756, 0.127, 0.8], [0.783, 0.126, 0.5], [0.614, 0.103, 0.5],
+  [0.209, 0.229, 0.5], [0.259, 0.287, 1.0], [0.278, 0.334, 0.8], [0.396, 0.290, 0.8], [0.369, 0.402, 0.6], [0.953, 0.357, 0.7],
+  [0.900, 0.413, 0.7], [0.570, 0.447, 1.0], [0.206, 0.508, 1.5], [0.154, 0.581, 0.9], [0.591, 0.590, 1.0], [0.487, 0.624, 1.5],
+  [0.388, 0.628, 0.8], [0.241, 0.635, 0.6], [0.627, 0.754, 0.8], [0.562, 0.817, 1.0], [0.071, 0.853, 0.9], [0.381, 0.853, 0.6],
+  [0.075, 0.914, 0.7], [0.892, 0.040, 0.6], [0.294, 0.030, 0.6], [0.040, 0.180, 0.6], [0.120, 0.360, 0.5],
+  [0.831, 0.800, 1.4], [0.694, 0.770, 0.6], [0.699, 0.800, 0.7], [0.703, 0.830, 0.6], [0.745, 0.835, 0.4], [0.754, 0.850, 0.6],   // Orion, on its side
+];
+const STAR_TINTS = [[0.80, 0.84, 1], [0.90, 0.92, 1], [1, 1, 1], [1, 0.95, 0.88], [0.72, 0.78, 1]];
+let nightRGB = null, starA = null, starT = null, wasNight = false;
+function buildNight() {
+  nightRGB = new Float32Array(N * 3); starA = new Float32Array(N); starT = new Uint8Array(N);
+  const sx = WU / ROWS;
+  const TOP = hex("#1b1e28"), MID = hex("#1d2131"), LOW = hex("#242950"), GLOW = hex("#8d95c6"), HAZE_N = hex("#6a72b4");
+  for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
+    if (r > HOR[c] + 6) continue;
+    const i = r * COLS + c, j = i * 3, nx = c / COLS, ux = Xc[c] / ROWS, uy = (r + 0.5) / ROWS, t = clamp((r + 0.5) / HOR[c]);
+    // ---- sky: slate at the top, indigo lower down, and a faint glow that follows the hill all the way across
+    let col = t < 0.5 ? mix(TOP, MID, t * 2) : mix(MID, LOW, (t - 0.5) * 2);
+    col = mix(col, GLOW, 0.5 * Math.exp(-(1 - t) / 0.11));
+    // ---- haze: broad and faint, from the top left down to the middle, broken up by darker patches
+    const mid = 0.06 + 0.52 * Math.pow(t, 0.85), n = fbm(ux * 5, uy * 5, 4), patch = smoothstep(0.32, 0.68, n);
+    const haze = Math.exp(-Math.pow((nx - mid) / 0.17, 2)) * patch;
+    col = mix(col, HAZE_N, 0.22 * haze * (1 - 0.45 * t));
+    const dark = smoothstep(0.5, 0.68, fbm(ux * 4 + 40, uy * 4 + 12, 3)) * (1 - t);
+    const grain = (0.9 + 0.2 * (hash3(r, c, 81) % 1000) / 1000) * (1 - 0.1 * dark);   // hides the steps between character densities
+    for (let k = 0; k < 3; k++) nightRGB[j + k] = clamp(col[k] * grain);
+    // ---- fine stars, one character each: crowded in the haze, thinner near the hill
+    if (hash3(r, c, 77) % 10000 < (420 + 800 * haze) * (0.35 + 1.3 * smoothstep(0.3, 0.7, fbm(ux * 11 + 5, uy * 11, 3))) * (1 - 0.75 * t * t * t * t)) {
+      const m = (hash3(r, c, 78) % 1000) / 1000;
+      starA[i] = 0.3 + 0.9 * m * m;                              // brightness: about 1 is as bright as one character gets starT[i] = hash3(r, c, 79) % STAR_TINTS.length;
+    }
+  }
+  // ---- bigger stars: one to three characters wide, with a trace of blue-violet halo. The picture's brightest ones, plus a scatter of middling ones
+  const stars = BRIGHT_STARS.slice(), rng = mulberry32(88);
+  for (let k = 0; k < 150; k++) stars.push([rng(), 0.95 * rng(), 0.14 + 0.34 * rng() * rng()]);
+  for (const [x, y, size] of stars) {
+    // centred on a character, so even the smallest ones land on one
+    const cx = Xc[Math.min(COLS - 1, Math.floor(x * COLS))] / ROWS, cy = (Math.floor(y * horizonAt(x) * ROWS) + 0.5) / ROWS, R = 0.025 * size + 0.01;
+    for (let r = Math.max(0, Math.floor((cy - R) * ROWS)); r <= Math.min(ROWS - 1, (cy + R) * ROWS); r++)
+      for (let c = Math.max(0, Math.floor((cx - R) * ROWS / ASPECT)); c <= Math.min(COLS - 1, (cx + R) * ROWS / ASPECT); c++) {
+        const d = Math.hypot(Xc[c] / ROWS - cx, (r + 0.5) / ROWS - cy);
+        if (d > R) continue;
+        const hot = Math.min(1, 0.7 + size) * Math.exp(-Math.pow(d / (0.0018 + 0.0022 * size), 2)), halo = 0.22 * size * Math.exp(-d / (0.007 * size)), j = (r * COLS + c) * 3;
+        nightRGB[j] = Math.min(0.97, nightRGB[j] + hot + 0.70 * halo); nightRGB[j + 1] = Math.min(0.98, nightRGB[j + 1] + hot + 0.74 * halo); nightRGB[j + 2] = clamp(nightRGB[j + 2] + hot + halo);
+      }
+  }
+}
+// moonlight: colours lose some saturation and lean blue; petals keep more of their own colour than leaves
+function moonlit(j, kind) {
+  const r0 = rgb[j], g0 = rgb[j + 1], b0 = rgb[j + 2], y = 0.2126 * r0 + 0.7152 * g0 + 0.0722 * b0;
+  const keep = kind === 1 ? 0.5 : 0.72, k = 1.25;   // k = brightness of the field at night
+  rgb[j] = clamp((y + (r0 - y) * keep) * 0.72 * k); rgb[j + 1] = clamp((y + (g0 - y) * keep) * 0.82 * k); rgb[j + 2] = clamp((y + (b0 - y) * keep) * 1.2 * k + 0.02);
+}
+
 let sceneCount = 0;
 function scene(t, alternate = true) {
   // the sky drifts slowly, so each frame only recomputes every other row of it (rows near the hill are always done).
   // Its own counter, not the frame number: frames get skipped when the browser is busy, which could starve one half.
-  const half = alternate ? sceneCount++ & 1 : -1;
+  const night = !!settings.night;
+  if (night && !nightRGB) buildNight();
+  const half = alternate && night === wasNight ? sceneCount++ & 1 : -1;   // just switched: redo every row
+  wasNight = night;
   const skyTint = tintMatrix(settings.skyHue, settings.skySat, SKYM);
   const grassTint = tintMatrix(settings.grassHue, settings.grassSat, GRASSM);
   const flowerTint = tintMatrix(settings.flowerHue, settings.flowerSat, FLOWERM);
@@ -437,12 +499,25 @@ function scene(t, alternate = true) {
         isSky[i] = 0;
         if (gA[k] === 1) { if (grassTint) applyM(GRASSM, j); }
         else if (gA[k] === 2 && flowerTint) applyM(FLOWERM, j);
+        if (night) moonlit(j, gA[k]);
         continue;
       }
     }
     // ---- sky: gradient + drifting cirrus + cumulus + horizon haze
     if (half >= 0 && (r & 1) !== half && isSky[i]) continue;   // still holds last frame's sky colour
     const ux = Xc[c] / ROWS, uy = (r + 0.5) / ROWS;
+    if (night) {
+      const f = 0.92 + 0.16 * vn(ux * 3 - tc * 0.06, uy * 3 + tc * 0.02);   // the glow breathes slowly
+      let nr = nightRGB[j] * f, ng = nightRGB[j + 1] * f, nb = nightRGB[j + 2] * f;
+      const a = starA[i];
+      if (a > 0) {
+        const h = hash3(r, c, 80), tw = a * (0.72 + 0.28 * Math.sin(t * (0.8 + (h % 100) / 45) + h % 628 / 100)), s = STAR_TINTS[starT[i]];
+        nr += s[0] * tw; ng += s[1] * tw; nb += s[2] * tw;
+      }
+      isSky[i] = 1; lum[i] = 0.55;                             // 0.55 = no extra shading
+      rgb[j] = nr > 1 ? 1 : nr; rgb[j + 1] = ng > 1 ? 1 : ng; rgb[j + 2] = nb > 1 ? 1 : nb;
+      continue;
+    }
     let cl = 0, cr = skyBase[j], cg = skyBase[j + 1], cb = skyBase[j + 2], L = skyLum[i];
     const bw = bandW[i];
     if (bw > 0.06) {                                           // streaks stretched along each strand
@@ -692,7 +767,7 @@ if (env.once) {                                                // a single still
   const t = (Date.now() - env.visitStart) / 1000, saved = env.saved;
   // drawing the previous page's last frame skips building the sky and field, the slow part. The pale areas around
   // this page's text are still worked out fresh, since draw() does that from the saved colours.
-  if (saved && saved.cols === colsFor(env.vw, env.vh) && saved.data.length === saved.cols * ROWS * 4) { setup(true); loadFrame(saved.data); }
+  if (saved && saved.cols === colsFor(env.vw, env.vh) && saved.night === !!settings.night && saved.data.length === saved.cols * ROWS * 4) { setup(true); loadFrame(saved.data); }
   else { setup(); scene(t, false); }
   draw(Math.floor(t * FPS));
   return { handle() {} };
@@ -709,7 +784,7 @@ function tick(now) {
     if (env.playIntro) { if (!introStart) introStart = Date.now(); FADE = smoothstep(0, 1.2, (Date.now() - introStart) / 1000); }
     scene(t); draw(Math.floor(t * FPS));
     if (!ready) { ready = true; notify({ type: "ready" }); }
-    if (env.saveFrames && FADE >= 1 && ++framesDrawn % 12 === 1) { const data = saveFrame(); notify({ type: "frame", cols: COLS, data }, [data.buffer]); }
+    if (env.saveFrames && FADE >= 1 && ++framesDrawn % 12 === 1) { const data = saveFrame(); notify({ type: "frame", cols: COLS, night: !!settings.night, data }, [data.buffer]); }
   }
   if (!REDUCED) raf(tick);
 }
@@ -734,6 +809,7 @@ function handle(m) {
     if (REDUCED) still();
   } else if (m.type === "settings") {
     Object.assign(settings, m.settings);
+    if (REDUCED && "night" in m.settings) scene(5, false);
     if (REDUCED) still();
   }
 }
@@ -753,10 +829,23 @@ if (IN_WORKER) {
 
 // ================================================================ page side
 const REDUCED = matchMedia("(prefers-reduced-motion: reduce)").matches;
+// Framed look: if the page has an #ascii-frame element, the scene is drawn inside it as a picture instead of
+// behind the whole page: 2.39:1 (cinema scope) on wide windows, 16:9 on phones, where CSS crops a square out of it.
+// Keep the ratio and the 800px in step with framed.css. No text sits on it, so the
+// text clearing and the custom selection highlight are off.
+const frameEl = document.getElementById("ascii-frame");
+if (frameEl) Object.assign(settings, { lightAmount: 0, letterSelector: "", lightSelector: "", selectColor: "" });
+if (frameEl) {                                                 // the photo's own background (--photo-bg in framed.css)
+  const photoBg = getComputedStyle(document.documentElement).getPropertyValue("--photo-bg").trim();
+  if (/^#[0-9a-f]{6}$/i.test(photoBg)) settings.bg = photoBg;
+  settings.night = document.documentElement.hasAttribute("data-night") ? 1 : 0;
+}
+const phone = matchMedia("(max-width: 800px)");
+const viewW = () => (frameEl ? (phone.matches ? 1600 : 900 * 2.39) : innerWidth), viewH = () => (frameEl ? 900 : innerHeight);
 let view = document.getElementById("ascii-bg");
 if (!view) {
   view = document.createElement("canvas"); view.id = "ascii-bg";
-  document.body.prepend(view);
+  (frameEl || document.body).prepend(view);
 }
 const styleCanvas = (cv) => {
   cv.setAttribute("aria-hidden", "true");
@@ -765,11 +854,12 @@ const styleCanvas = (cv) => {
     objectFit: "cover", zIndex: "-1", pointerEvents: "none", background: settings.bg,
   });
   cv.style.height = "100dvh";
+  if (frameEl) Object.assign(cv.style, { position: "absolute", width: "100%", height: "100%", zIndex: "auto" });
 };
 styleCanvas(view);
 // a z-index:-1 canvas sits under <body>'s own background, so keep body transparent and paint <html> instead
 document.body.style.background = "transparent";
-document.documentElement.style.background = settings.bg;
+if (!frameEl) document.documentElement.style.background = settings.bg;
 // hide the browser's own highlight only while this script is running (see ::selection in style.css)
 document.documentElement.classList.toggle("ascii-select", !!settings.selectColor);
 
@@ -782,15 +872,15 @@ const nav = performance.getEntriesByType && performance.getEntriesByType("naviga
 const reloaded = !!nav && nav.type === "reload";               // the visitor hit refresh (clicking a link is "navigate")
 const playIntro = (!visitStart || reloaded) && (settings.introPaths || []).includes(location.pathname);
 if (!visitStart) { visitStart = Date.now(); try { sessionStorage.setItem(CLOCK_KEY, String(visitStart)); } catch (e) {} }
-const viewMsg = () => ({ type: "view", vw: innerWidth, vh: innerHeight, sx: scrollX, sy: scrollY });
-const env = { reduced: REDUCED, visitStart, playIntro, vw: innerWidth, vh: innerHeight, sx: scrollX, sy: scrollY };
+const viewMsg = () => ({ type: "view", vw: viewW(), vh: viewH(), sx: scrollX, sy: scrollY });
+const env = { reduced: REDUCED, visitStart, playIntro, vw: viewW(), vh: viewH(), sx: scrollX, sy: scrollY };
 
 // ---- live settings from the console: window.asciiField.wind = 2, ...
 let send = () => {};
 window.asciiField = new Proxy(settings, {
   set(t, k, v) {
     t[k] = v;
-    if (k === "bg") document.documentElement.style.background = view.style.background = v;
+    if (k === "bg") { view.style.background = v; if (!frameEl) document.documentElement.style.background = v; }
     if (k === "selectColor") document.documentElement.classList.toggle("ascii-select", !!v);
     if (/^select|^bg$|^sky(Flicker|Groups)$/.test(k)) paintSel(true);
     send({ type: "settings", settings: { [k]: v } });
@@ -953,7 +1043,7 @@ function paintSel(all = false) {
   if (any && !REDUCED) selTimer = setTimeout(() => paintSel(), Math.max(1, ng ? sf / ng : 1) * 1000 / FPS);
   if (r1 >= 0 && selImg) sctx.putImageData(selImg, 0, 0, c0 * CW, r0 * CH, (c1 - c0 + 1) * CW, (r1 - r0 + 1) * CH);
 }
-selGeometry(colsFor(innerWidth, innerHeight));               // what the renderer will start with
+selGeometry(colsFor(viewW(), viewH()));               // what the renderer will start with
 
 // ---- the previous page's last frame (for this page's stand-in), and saving this page's for the next one
 const FRAME_KEY = "asciiFieldFrame";
@@ -964,7 +1054,8 @@ function readSaved() {
     if (!v) return null;
     const cut = v.indexOf(":"), bin = atob(v.slice(cut + 1)), data = new Uint8Array(bin.length);
     for (let k = 0; k < bin.length; k++) data[k] = bin.charCodeAt(k);
-    return { cols: +v.slice(0, cut), data };
+    const [cols, night] = v.slice(0, cut).split(",");
+    return { cols: +cols, night: night === "1", data };
   } catch (e) { return null; }
 }
 function storeFrame() {
@@ -972,7 +1063,7 @@ function storeFrame() {
   try {
     const d = latestFrame.data, parts = [];
     for (let k = 0; k < d.length; k += 0x8000) parts.push(String.fromCharCode.apply(null, d.subarray(k, k + 0x8000)));
-    sessionStorage.setItem(FRAME_KEY, latestFrame.cols + ":" + btoa(parts.join("")));
+    sessionStorage.setItem(FRAME_KEY, latestFrame.cols + "," + (latestFrame.night ? 1 : 0) + ":" + btoa(parts.join("")));
   } catch (e) {}
 }
 addEventListener("pagehide", storeFrame);
@@ -988,7 +1079,7 @@ env.ink = collectInk();
 let worker = null;
 const runHere = () => {
   worker = null;
-  const r = createRenderer(view, { ...env, vw: innerWidth, vh: innerHeight, sx: scrollX, sy: scrollY, ink: collectInk() }, fromRenderer);
+  const r = createRenderer(view, { ...env, vw: viewW(), vh: viewH(), sx: scrollX, sy: scrollY, ink: collectInk() }, fromRenderer);
   send = (m) => r.handle(m);
 };
 const canOffscreen = () => {

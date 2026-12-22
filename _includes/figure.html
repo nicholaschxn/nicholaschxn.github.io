@@ -6,10 +6,11 @@
   caption: optional
   width:   optional, in px (default 300)
   height:  optional, in px at that width; reserves the space so the page doesn't jump while the image loads
+  keep_colors: optional, true = don't invert the image in dark mode (for colour scales); it stays on a white card
 {%- endcomment -%}
 {%- assign src = include.src -%}
 {%- unless src contains '/' -%}{%- assign src = '/assets/images/' | append: src -%}{%- endunless -%}
-<figure class="figure">
+<figure class="figure{% if include.keep_colors %} keep-colors{% endif %}">
   <img src="{{ src | relative_url }}" alt="{{ include.alt | escape }}" width="{{ include.width | default: 300 }}"{% if include.height %} height="{{ include.height }}"{% endif %} decoding="async">
   {%- if include.caption %}
   <figcaption>{{ include.caption }}</figcaption>

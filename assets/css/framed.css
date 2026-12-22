@@ -1,0 +1,104 @@
+/* The "framed" look (look: framed in the config), loaded after style.css.
+   Desktop: menu at the left, the animation as a 2.39:1 film still in the middle.
+   Phones: the same scene cropped square, like a polaroid picture. */
+
+/* Swansea by Roger White: free for personal use. Its license (the .TXT files next to the fonts) forbids converting it
+   to other formats, so these are the original TTFs. */
+@font-face { font-family: "Swansea"; font-weight: 400; font-display: swap; src: url("../fonts/swansea/swansea.ttf") format("truetype"); }
+@font-face { font-family: "Swansea"; font-weight: 700; font-display: swap; src: url("../fonts/swansea/swansea-bold.ttf") format("truetype"); }
+@font-face { font-family: "Swansea"; font-weight: 400; font-style: italic; font-display: swap; src: url("../fonts/swansea/swansea-italic.ttf") format("truetype"); }
+@font-face { font-family: "Swansea"; font-weight: 700; font-style: italic; font-display: swap; src: url("../fonts/swansea/swansea-bold-italic.ttf") format("truetype"); }
+
+:root {
+  --body-font: "Swansea", Helvetica, Arial, sans-serif;
+  --heading-font: var(--body-font);
+  --title-font: var(--body-font);
+  --heading-weight: 700;
+  --size-body: clamp(1.125rem, 0.75rem + 0.6vw, 1.5rem);   /* text grows with the window: 18px on phones to 24px on big screens */
+  --size-small: calc(var(--size-body) * 0.85); --size-heading: calc(var(--size-body) * 1.15); --size-title: calc(var(--size-body) * 1.6);
+  --size-nav: 0.75rem;
+  --name-size: 1.125rem;  /* your name, top left */
+  --menu-fade: 61%;       /* how dark the menu links are: 100% = as black as your name */
+  --link: #2f6690;        /* accent: links (dark mode has a lighter version below) */
+  --page: #f2efe9;        /* background of the page, behind the text */
+  --photo-bg: #fdfdfd;    /* background inside the photo (field-background.js reads it from here; keep it #rrggbb) */
+  --side: 7rem;           /* room kept for the menu (and matched on the right, so the photo stays centred) */
+  --edge: 1rem;           /* menu's distance from the top left corner of the window */
+  --photo-gap: 4rem;      /* least space above and below the photo */
+  --text-width: 34em;     /* line length on the other pages */
+  --ratio: 2.39;          /* photo's shape, width / height: cinema scope (also set in field-background.js) */
+  /* as wide as fits beside the menu, but never taller than the window */
+  --photo-width: min(100vw - 2 * var(--side), max(14rem, 100dvh - 2 * var(--photo-gap)) * var(--ratio));
+  --crop: 42%;            /* which part of the wide scene the square shows on phones: 0% = left end, 100% = right end */
+}
+/* dark mode (the half-circle button by the icons): the light and dark colours trade places */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --page: #111314;
+  --photo-bg: #fdfdfd;    /* photo looks the same as in light mode; #111314 = black behind the characters */
+  --ink: #f2efe9; --text: #f2efe9; --muted: #f2efe9;
+  --link: #7db3dc;        /* lighter version of the accent, so links stay readable on black */
+}
+:root[data-night] { --photo-bg: #111314; }   /* the night scene always needs black */
+
+/* the switch fades: the old look sits on top and fades out over the new one (only while .theme-fade is on, so moving
+   between pages stays instant) */
+.theme-fade::view-transition { pointer-events: none; }
+.theme-fade::view-transition-old(root) { z-index: 1; mix-blend-mode: normal; animation: theme-fade 0.3s ease-in-out both; }
+.theme-fade::view-transition-new(root) { mix-blend-mode: normal; animation: none; }
+@keyframes theme-fade { to { opacity: 0; } }
+
+html { background: var(--page); scrollbar-gutter: auto; }   /* no reserved scrollbar space: it showed as a line down the right side */
+body { min-height: 100dvh; }
+
+/* ---- menu */
+.site-header { position: absolute; top: var(--edge); left: var(--edge); padding: 0; text-align: left; }
+.site-title { display: block; white-space: nowrap; font-size: var(--name-size); font-weight: 700; text-transform: uppercase; letter-spacing: 0.02em; }
+.site-nav { margin: 0.4rem 0 0; display: flex; flex-direction: column; align-items: flex-start; gap: 0.7rem; }
+.site-nav a { margin: 0; text-transform: uppercase; letter-spacing: 0.04em; color: color-mix(in srgb, var(--ink) var(--menu-fade), var(--page)); }
+.site-nav a.active { text-decoration: none; }
+.theme-toggle { margin: 0; padding: 0; border: 0; background: none; font: inherit; font-size: 0.875rem; line-height: inherit; cursor: pointer;
+  color: color-mix(in srgb, var(--ink) var(--menu-fade), var(--page)); }
+.site-nav a:hover, .site-nav a:focus-visible, .site-nav .nav-social a:hover, .theme-toggle:hover, .theme-toggle:focus-visible { color: var(--ink); }
+.nav-social { display: flex; gap: 0.6rem; }
+.site-nav .nav-social a, .site-nav .nav-social a:first-child { margin: 0; font-size: 0.875rem; }
+
+/* ---- photo */
+.home { flex: 1; display: grid; place-items: center; }   /* photo in the middle of the window */
+.photo { width: var(--photo-width); margin: 0; }
+#ascii-frame { position: relative; aspect-ratio: var(--ratio); overflow: hidden; background: var(--photo-bg); }
+#ascii-frame canvas { object-position: var(--crop) 50%; }
+
+/* ---- text */
+.content {   /* in the middle of the window, like the photo; long pages just start near the top and scroll */
+  box-sizing: border-box; flex: none;
+  width: min(var(--text-width), 100% - 2 * var(--side));
+  margin: auto; padding: var(--photo-gap) 0;
+}
+.content > :last-child, .content > .post > :last-child { margin-bottom: 0; }
+/* projects list: the bold title is the link, so no underline until you point at it; descriptions are softer */
+.project-list li { margin-bottom: 1.9rem; }
+.content .project-list a { color: var(--ink); text-decoration: none; }
+.content .project-list a:hover, .content .project-list a:focus-visible { color: var(--link); text-decoration: underline; text-decoration-thickness: 1px; }
+.content .project-list p { margin-bottom: 0; color: color-mix(in srgb, var(--ink) 68%, var(--page)); }
+.project-list li:last-child { margin-bottom: 0; }
+.content > :first-child, .content > .post > :first-child { margin-top: 0; }
+.content img { mix-blend-mode: multiply; }   /* white figure backgrounds take on the page colour instead of showing as boxes */
+:root[data-theme="dark"] .content img { filter: invert(1) hue-rotate(180deg); mix-blend-mode: screen; }   /* same idea on black: white turns black, hues stay */
+:root[data-theme="dark"] .content .keep-colors img { filter: none; mix-blend-mode: normal; }
+
+@media (max-width: 800px) {
+  :root[data-night] { --crop: 88%; }   /* at night the square shows Orion */
+  :root { --name-size: 1.25rem; --size-nav: 0.875rem; }   /* a little bigger, so the links are easy to tap */
+  .site-header { position: static; padding: 1.5rem 1.5rem 0; }
+  .site-nav { margin-top: 0; flex-direction: row; align-items: center; gap: 1.25rem; }
+  .site-nav a { padding: 0.6rem 0; }
+  .theme-toggle { padding: 0.6rem 0; }
+  .site-nav .nav-social a, .theme-toggle { font-size: 1rem; }
+
+  /* square, like the picture in a polaroid */
+  .photo { width: min(100vw - 3rem, 26rem); margin: 1rem 0 3rem; }
+  #ascii-frame { aspect-ratio: 1; }
+
+  .content { width: auto; margin: 1.5rem 1.5rem 0; padding: 0 0 3rem; }
+}
