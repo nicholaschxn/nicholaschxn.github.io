@@ -1,0 +1,139 @@
+/* Text sits directly on the animated field (assets/js/field-background.js). */
+:root {
+  /* Wada combination 221 (Carmine Red, Neutral Gray, Black) — Sanzo Wada's Dictionary of Color Combinations */
+  --ink: #111314;          /* headings, menu — Black */
+  --text: #111314;         /* body text — Black */
+  --muted: #111314;        /* dates, captions — Black */
+  --link: #a62c37;         /* links — Carmine Red */
+  --width: 640px;
+  /* page spacing */
+  --header-top: clamp(2.5rem, 9vh, 5rem);  /* space above your name (grows with window height, between 40 and 80px) */
+  --header-gap: 0.25rem;                   /* between your name and the menu */
+  --content-gap: 3rem;                     /* between the menu and the page content */
+  --body-font: "Redaction", "EB Garamond", Georgia, serif;   /* main text; was "EB Garamond", Georgia, serif */
+  --heading-font: "Redaction", "EB Garamond", Georgia, serif;  /* menu, page and project titles */
+  --heading-weight: 400;      /* Redaction: 400 regular, 700 bold (EB Garamond was 500) */
+  --heading-style: normal;    /* italic or normal (boldness is set by --heading-weight) */
+  /* type scale: every text size on the site comes from these */
+  --size-small: 1.125rem;     /* 18px: dates, captions, project descriptions */
+  --size-body: 1.3125rem;     /* 21px: main text */
+  --size-nav: 1.25rem;        /* 20px: Home / Projects */
+  --size-heading: 1.5rem;     /* 24px: project names, ### headings in posts */
+  --size-title: 2rem;         /* 32px: project page title, ## headings are 1.625rem */
+  --title-font: "Gyahegi", var(--heading-font);   /* your name at the top */
+}
+
+/* Title font (free demo font from dafont, personal use only) */
+@font-face { font-family: "Gyahegi"; src: url("../fonts/gyahegi.woff2") format("woff2"), url("../fonts/gyahegi.otf") format("opentype"); font-display: block; }
+
+/* Body font: Redaction (SIL Open Font License), self-hosted instead of loaded from Google Fonts, so text doesn't wait
+   on another website. Files are Google's own subsets; the browser only downloads the ones a page actually uses. */
+@font-face { font-family: "Redaction"; font-weight: 400; font-display: swap; src: url("../fonts/redaction-400-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: "Redaction"; font-weight: 400; font-display: swap; src: url("../fonts/redaction-400-latin-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: "Redaction"; font-weight: 700; font-display: swap; src: url("../fonts/redaction-700-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: "Redaction"; font-weight: 700; font-display: swap; src: url("../fonts/redaction-700-latin-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+
+html, body { margin: 0; }
+html { scrollbar-gutter: stable; }   /* reserve the scrollbar's space, so short and long pages line up */
+
+/* Keep the old page on screen until the next one is ready, then swap instantly (no white flash between pages). */
+@view-transition { navigation: auto; }
+::view-transition-old(root), ::view-transition-new(root) { animation: none; }
+body {
+  font-family: var(--body-font);
+  color: var(--text);
+  font-size: var(--size-body);
+  line-height: 1.55;
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Selected text: no browser highlight; the ASCII field behind it changes colour instead
+   (selectColor in assets/js/field-background.js). The class is only added while that script runs,
+   so if it ever fails to load, the normal highlight comes back. */
+.ascii-select ::selection { background: transparent; color: inherit; }
+
+/* Line breaking: no lone word on a paragraph's last line; headings split into even lines. */
+p, li, figcaption { text-wrap: pretty; }
+h1, h2, h3, h4, h5, h6, .project-list a { text-wrap: balance; }
+
+h1, h2, h3, h4, h5, h6, .site-title, .site-nav a, .project-list a {
+  font-family: var(--heading-font);
+  font-weight: var(--heading-weight);
+  font-style: var(--heading-style);
+}
+
+.site-header { text-align: center; padding-top: var(--header-top); }
+.site-title {
+  display: inline-block;
+  font-family: var(--title-font); font-weight: 400; font-style: normal;
+  font-size: 2.5rem;
+  line-height: 1.1;   /* tight, so the name and menu sit together as one group */
+  color: var(--ink); text-decoration: none;
+}
+.site-nav { margin-top: var(--header-gap); line-height: 1.3; }
+.site-nav a {
+  font-size: var(--size-nav);
+  color: var(--ink); text-decoration: none;
+  margin: 0 1.2rem;
+}
+.site-nav a.active { text-decoration: underline; text-underline-offset: 6px; text-decoration-thickness: 2px; }   /* underline = current page */
+.site-nav a:hover { color: var(--link); }   /* black links turn red on hover, like everywhere else */
+
+.content {
+  width: min(var(--width), calc(100% - 3rem));
+  margin: var(--content-gap) auto 0;
+  padding-bottom: 3rem;   /* breathing room at the bottom of the page */
+  flex: 1;
+}
+.content p { margin: 0 0 1em; }
+.content strong, .content b { font-weight: 600; }
+.content h2, .content h3 { color: var(--ink); line-height: 1.2; margin: 1.6em 0 0.5em; }
+.content h2 { font-size: 1.625rem; }
+.content h3 { font-size: var(--size-heading); }
+.content a { color: var(--link); text-decoration-thickness: 1px; text-underline-offset: 3px; }
+.content a:hover { text-decoration-thickness: 2px; }   /* already red, so hover just thickens the underline */
+.content img { max-width: 100%; height: auto; }
+.content figure { margin: 1.5em 0; }
+.content figcaption { color: var(--muted); font-size: var(--size-small); line-height: 1.4; margin-top: 0.4em; }
+.content audio { max-width: 100%; }
+/* _includes/figure.html and the audio demo on project pages */
+.content .figure { text-align: center; }
+.content .audio-demo { text-align: center; margin: 3em 0; }
+.audio-pair { display: flex; flex-wrap: wrap; justify-content: center; gap: 1rem 2rem; }  /* side by side, stacked on narrow screens */
+.audio-label { margin: 0.4em 0 0; color: var(--muted); font-size: var(--size-small); line-height: 1.4; }
+.audio-demo > figcaption { margin-top: 0.75em; }
+.center { text-align: center; }
+
+.content .post-title { font-size: var(--size-title); color: var(--ink); margin: 0; line-height: 1.15; }
+.post-date { color: var(--muted); font-size: var(--size-small); margin: 0.35rem 0 1.5rem !important; }
+
+.project-list { list-style: none; padding: 0; margin: 0; }
+.project-list li { margin-bottom: 1.6rem; }
+.project-list a { color: var(--ink); font-size: var(--size-heading); line-height: 1.25; }
+.project-list a:hover { color: var(--link); }   /* black links turn red on hover, like the GitHub/LinkedIn icons */
+.project-list p { margin: 0.25rem 0 0; font-size: var(--size-small); line-height: 1.4; color: var(--muted); }
+
+/* GitHub / LinkedIn icons at the end of the menu row (links come from _config.yml) */
+.nav-social { white-space: nowrap; }
+.site-nav .nav-social a { font-size: 0.85em; margin: 0 0.35rem; vertical-align: 0.05em; }
+.site-nav .nav-social a:first-child { margin-left: 0.6rem; }
+.site-nav .nav-social a:hover { text-decoration: none; color: var(--link); }
+.nav-social .icon { height: 1em; width: auto; vertical-align: -0.125em; }
+
+@media (max-width: 600px) {
+  :root {
+    --header-top: 2rem; --content-gap: 2rem;
+    --size-small: 1rem; --size-body: 1.125rem; --size-nav: 1.125rem; --size-heading: 1.3125rem; --size-title: 1.625rem;
+  }
+  .site-title { font-size: 2rem; }
+  .site-nav a { margin: 0 0.7rem; }
+}
+
+/* Over the grass and flowers, the animation also draws paler characters right around every letter
+   (lightShape: "letters" in assets/js/field-background.js), on top of the text glow above. */
