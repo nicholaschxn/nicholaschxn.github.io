@@ -17,10 +17,10 @@ const settings = {
   lettersFade: 0.4, // seconds for a touched letter to go back
   dragScatter: 1.0, // (framed look) pressing the mouse, or holding and dragging, throws letters aside: how far (0 = off)
   dragReach: 8,  // how wide a path that clears, in rows of letters
-  dragBurst: 2.0, // the moment of a press throws letters this many times wider; they spring back to dragReach if the mouse stays down (1 = no burst)
+  dragBurst: 5.0, // the moment of a press throws letters this many times wider; they spring back to dragReach if the mouse stays down (1 = no burst)
   dragNoise: 0.6, // how uneven its shape is: 0 = a neat circle, 1 = very ragged. A new shape every press
   dragChurn: 0.5, // how fast that shape keeps changing while the mouse is held down (0 = it holds still)
-  dragFade: 0.8, // roughly how many seconds thrown letters take to spring back
+  dragFade: 0.5, // roughly how many seconds thrown letters take to spring back
   clouds: 1.0,   // how fast the clouds drift and churn
   bg: "#fdfdfd",  // colour behind the glyphs; light or dark both work (e.g. "#000")
   skyHue: -10,   // degrees to rotate the sky colour: negative = more cyan/teal, positive = more violet
