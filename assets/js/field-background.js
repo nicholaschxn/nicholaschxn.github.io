@@ -11,6 +11,15 @@ const FONT_SIZE = 10, FPS = 24, ROWS = 150;
 const FONT = `bold ${FONT_SIZE}px Menlo, Consolas, "DejaVu Sans Mono", "Courier New", monospace`;
 const settings = {
   wind: 1.0,     // how hard the field sways
+  mouseWind: 0.5, // (framed look) how hard moving the mouse, or dragging a finger, blows the field and clouds (0 = off)
+  letters: 1,    // (framed look) letters under the mouse shuffle and change colour: petal colours in the sky, sky colours in the field (0 = off)
+  lettersReach: 2, // how far around the mouse, in rows of letters
+  lettersFade: 0.4, // seconds for a touched letter to go back
+  dragScatter: 1.0, // (framed look) pressing the mouse, or holding and dragging, throws letters aside: how far (0 = off)
+  dragReach: 8,  // how wide a path that clears, in rows of letters
+  dragNoise: 0.6, // how uneven its shape is: 0 = a neat circle, 1 = very ragged. A new shape every press
+  dragChurn: 0.5, // how fast that shape keeps changing while the mouse is held down (0 = it holds still)
+  dragFade: 0.8, // roughly how many seconds thrown letters take to spring back
   clouds: 1.0,   // how fast the clouds drift and churn
   bg: "#fdfdfd",  // colour behind the glyphs; light or dark both work (e.g. "#000")
   skyHue: -10,   // degrees to rotate the sky colour: negative = more cyan/teal, positive = more violet
@@ -190,7 +199,8 @@ function setup(lite = false) {
   }
   for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++)
     DEPTH[r * COLS + c] = clamp((r + 0.5 - HOR[c]) / (ROWS - HOR[c]));
-  buildSky(); buildGround(); nightRGB = null;
+  buildSky(); buildGround(); nightRGB = null; setupWind();
+  [heat, grip, shove, shoveV, shoveX, shoveY] = [0, 0, 0, 0, 0, 0].map(() => new Float32Array(N)); shoved = false; hot = false;
   }
 
   W = COLS * CW; H = ROWS * CH;
@@ -210,6 +220,127 @@ function setup(lite = false) {
   skyPhaseKey = "";
   notify({ type: "geometry", cols: COLS });              // the page lines its selection overlay up with this grid
 }
+
+// ================================================================ wind from the mouse
+// A coarse grid of points laid over the picture, each on a spring. Moving the mouse gives nearby points a push; the
+// scene is then sampled that much off-centre. Grass springs back and sways a few times; clouds curl and drift back.
+// While nothing is moving windOn is false and none of this runs. Distances are in rows of the picture.
+const WX = 8, WY = 5, REACH = 12;                              // columns / rows per grid square, radius of a push
+let windOn = false, windLast = 0, GC = 0, GR = 0, wdx, wdy, wvx, wvy, wSky;
+function setupWind() {
+  GC = Math.ceil(COLS / WX) + 2; GR = Math.ceil(ROWS / WY) + 2;
+  [wdx, wdy, wvx, wvy] = [0, 0, 0, 0].map(() => new Float32Array(GC * GR));
+  wSky = new Uint8Array(GC * GR); windOn = false;
+  for (let b = 0; b < GR; b++) for (let a = 0; a < GC; a++) wSky[b * GC + a] = b * WY < HOR[Math.min(COLS - 1, a * WX)] - 2 ? 1 : 0;
+}
+// the mouse went from (x0, y0) to (x1, y1), as fractions of the picture, in ms milliseconds
+function blow(x0, y0, x1, y1, ms) {
+  if (!wdx || !(settings.mouseWind > 0)) return;
+  x0 *= WU; x1 *= WU; y0 *= ROWS; y1 *= ROWS;
+  const len = Math.hypot(x1 - x0, y1 - y0);
+  if (!(len > 0)) return;
+  const speed = len / Math.max(4, ms) * 1000;                  // rows per second
+  const steps = Math.min(40, Math.ceil(len / (REACH / 2)));
+  const k = settings.mouseWind * 2.8 * (0.2 + 0.8 * smoothstep(20, 260, speed)) / steps;   // fast sweeps push harder
+  const ux = (x1 - x0) * k, uy = (y1 - y0) * k, R2 = REACH * REACH, far = REACH * 2.2;
+  for (let q = 0; q < steps; q++) {
+    const x = x0 + (x1 - x0) * (q + 0.5) / steps, y = y0 + (y1 - y0) * (q + 0.5) / steps;
+    const a0 = Math.max(0, Math.floor((x - far) / (WX * ASPECT))), a1 = Math.min(GC - 1, Math.ceil((x + far) / (WX * ASPECT)));
+    const b0 = Math.max(0, Math.floor((y - far) / WY)), b1 = Math.min(GR - 1, Math.ceil((y + far) / WY));
+    for (let b = b0; b <= b1; b++) for (let a = a0; a <= a1; a++) {
+      const i = b * GC + a, dx = a * WX * ASPECT - x, dy = b * WY - y, g = Math.exp(-(dx * dx + dy * dy) / R2);
+      let vx = ux * g, vy = uy * g;
+      if (wSky[i]) {                                           // air flows around the push and back, which makes the clouds curl
+        const s = 2 * (ux * dy - uy * dx) * g / R2;
+        vx = 0.6 * (vx - s * dy); vy = 0.6 * (vy + s * dx);
+      }
+      vx += wvx[i]; vy += wvy[i];
+      const v = Math.hypot(vx, vy), f = v > 60 ? 60 / v : 1;   // however wild the mouse, the field only bends so far
+      wvx[i] = vx * f; wvy[i] = vy * f;
+    }
+  }
+  if (!windOn) { windOn = true; windLast = 0; }
+}
+function stepWind() {
+  const now = performance.now(), dt = windLast ? Math.min(0.1, (now - windLast) / 1000) : 1 / FPS;
+  windLast = now;
+  const n = 2, h = dt / n;
+  const kG = 5 * 5 * h, cG = Math.exp(-2 * 0.2 * 5 * h), kS = 1.7 * 1.7 * h, cS = Math.exp(-2 * 0.9 * 1.7 * h);
+  let most = 0;
+  for (let i = 0; i < wdx.length; i++) {
+    const k = wSky[i] ? kS : kG, c = wSky[i] ? cS : cG;
+    for (let q = 0; q < n; q++) {
+      wvx[i] = (wvx[i] - k * wdx[i]) * c; wvy[i] = (wvy[i] - k * wdy[i]) * c;
+      wdx[i] += wvx[i] * h; wdy[i] += wvy[i] * h;
+    }
+    most = Math.max(most, Math.abs(wdx[i]), Math.abs(wdy[i]), Math.abs(wvx[i]) * 0.2, Math.abs(wvy[i]) * 0.2);
+  }
+  if (most < 0.08) { windOn = false; wdx.fill(0); wdy.fill(0); wvx.fill(0); wvy.fill(0); }
+}
+
+// ---- touched letters: each letter remembers how recently the mouse was on it (1 = right now, fading to 0).
+// heat: the mouse passed over it (colour). grip: the pressed mouse is on it, pushing it away. shove: how far it has gone (1 = all
+// the way), shoveX/Y = which way, shoveV = its speed. Let go of, a letter springs home and a little past, like water settling.
+let heat, grip, shove, shoveV, shoveX, shoveY, hot = false, shoved = false, heatLast = 0, mouse = null, blot = 0;   // blot: picks the shape of this press
+function touch(x0, y0, x1, y1, down) {                         // mark the letters along a line, in rows of the picture
+  if (!(down ? settings.dragScatter > 0 : settings.letters)) return;
+  const R = Math.max(1, down ? settings.dragReach : settings.lettersReach), mark = down ? grip : heat;
+  const rough = down ? clamp(settings.dragNoise) : 0, far = R * (1 + 0.9 * rough), T = performance.now() / 1000 * settings.dragChurn;
+  const steps = Math.min(60, Math.ceil(Math.hypot(x1 - x0, y1 - y0) / (R / 3)) || 1);
+  for (let q = 1; q <= steps; q++) {
+    const x = x0 + (x1 - x0) * q / steps, y = y0 + (y1 - y0) * q / steps;
+    const r0 = Math.max(0, Math.floor(y - far)), r1 = Math.min(ROWS - 1, Math.ceil(y + far));
+    const c0 = Math.max(0, Math.floor((x - far) / ASPECT)), c1 = Math.min(COLS - 1, Math.ceil((x + far) / ASPECT));
+    for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
+      const dx = Xc[c] - x, dy = r + 0.5 - y;
+      let d = Math.hypot(dx, dy), turn = 0;
+      if (d > far) continue;
+      if (rough) {                                             // big lobes plus smaller bumps, sliding past each other so the shape keeps changing
+        const n = 0.4 * vn(Xc[c] * 0.16 + blot + T * 0.9, r * 0.16 + blot) + 0.35 * vn(Xc[c] * 0.19 - blot - T * 0.7, r * 0.19 + T * 0.6) + 0.25 * vn(Xc[c] * 0.45, r * 0.45 + blot - T * 1.6);
+        d /= Math.max(0.25, 1 + rough * 3.2 * (n - 0.5));
+        turn = rough * 0.9 * Math.sin((hash3(r, c, 65) % 628) / 100 + T * 2.2);   // radians off straight-out
+      }
+      const h = 1 - smoothstep(0.45, 1, d / R + (hash3(r, c, 61) % 100) / 250);   // ragged edge: neighbours let go at different times
+      const i = r * COLS + c;
+      if (h > mark[i]) { mark[i] = h; if (down) { const L = Math.hypot(dx, dy) + 0.5, cs = Math.cos(turn), sn = Math.sin(turn); shoveX[i] = (dx * cs - dy * sn) / L; shoveY[i] = (dx * sn + dy * cs) / L; } }
+    }
+  }
+  if (down) shoved = true; else hot = true;
+}
+function cool(mark, by) {
+  let any = false;
+  for (let i = 0; i < N; i++) if (mark[i] > 0) { mark[i] = Math.max(0, mark[i] - by); any = true; }
+  return any;
+}
+function coolLetters() {
+  const now = performance.now(), dt = Math.min(0.1, (now - heatLast) / 1000);
+  heatLast = now;
+  if (mouse) touch(mouse.x, mouse.y, mouse.x, mouse.y, mouse.down);   // a resting mouse keeps hold of its letters
+  if (hot) hot = cool(heat, dt / Math.max(0.05, settings.lettersFade));
+  if (shoved) shoved = springBack(dt);
+}
+function springBack(dt) {
+  const w0 = 6 / Math.max(0.1, settings.dragFade), out = 1 - Math.exp(-dt * 22), h = dt / 3;
+  let any = false;
+  for (let i = 0; i < N; i++) {
+    const g = grip[i];
+    if (!g && !shove[i]) continue;
+    any = true;
+    if (g > shove[i]) { shove[i] += (g - shove[i]) * out; shoveV[i] = 0; }
+    else {
+      const w = w0 * (0.85 + (i * 7919 % 31) / 100), k = w * w * h, c = Math.exp(-2 * 0.38 * w * h);   // each letter at its own pace
+      let a = shove[i], v = shoveV[i];
+      for (let q = 0; q < 3; q++) { v = (v - k * (a - g)) * c; a += v * h; }
+      if (!g && Math.abs(a) < 0.012 && Math.abs(v) < 0.1) a = v = 0;
+      shove[i] = a; shoveV[i] = v;
+    }
+    grip[i] = Math.max(0, g - dt / 0.15);                      // lets go soon after the mouse does (long enough for a quick click to show)
+  }
+  return any;
+}
+// The colour trail: petals over the sky, sky over the field. Both sets are measured from the drawn picture (its letters, not the
+// paler colour they average out to), repeated in rough proportion to how common each one is. The petals are then softened a little.
+const TOUCH_SKY = ["#f03570", "#f03570", "#f03570", "#e87731", "#d82c8a", "#f23457", "#da2c98"].map(hex), TOUCH_FIELD = ["#028fc9", "#04abe4", "#04abe4", "#35bdec"].map(hex);
 
 // ================================================================ sky (static part)
 function buildSky() {
@@ -485,14 +616,25 @@ function scene(t, alternate = true) {
   const flowerTint = tintMatrix(settings.flowerHue, settings.flowerSat, FLOWERM);
   const tc = t * settings.clouds;
   const gust = settings.wind * (0.7 + 0.3 * Math.sin(TAU * t / 11));
+  if (windOn) stepWind();
+  const windy = windOn;
   for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
     const i = r * COLS + c, j = i * 3;
+    let mx = 0, my = 0;                                        // how far the mouse's wind has pushed this spot
+    if (windy) {
+      const a = c / WX | 0, b = r / WY | 0, g = b * GC + a, fx = c / WX - a, fy = r / WY - b;
+      const p = (1 - fx) * (1 - fy), q = fx * (1 - fy), u = (1 - fx) * fy, v = fx * fy;
+      mx = wdx[g] * p + wdx[g + 1] * q + wdx[g + GC] * u + wdx[g + GC + 1] * v;
+      my = wdy[g] * p + wdy[g + 1] * q + wdy[g + GC] * u + wdy[g + GC + 1] * v;
+    }
     // ---- ground: sample the pre-rendered field with a travelling wind offset
     const d = DEPTH[i];
     if (r + 0.5 >= HOR[c] - 8) {
       const amp = gust * (0.15 + 2.4 * Math.pow(d, 1.5));
       const dx = amp * (0.6 * Math.sin(TAU * t / 5 - Xc[c] * 0.035 + r * 0.06) + 0.4 * Math.sin(TAU * t / 3.1 + Xc[c] * 0.07 - r * 0.02));
-      const sc = Math.min(COLS - 1, Math.max(0, Math.round(c - dx / ASPECT))), k = r * COLS + sc;
+      const near = 0.35 + 0.65 * d;                            // the far edge of the field moves less
+      const sc = Math.min(COLS - 1, Math.max(0, Math.round(c - (dx + mx * near) / ASPECT)));
+      const k = (windy ? Math.min(ROWS - 1, Math.max(0, Math.round(r - my * near * 0.5))) : r) * COLS + sc;
       if (gA[k]) {
         lum[i] = gL[k]; const m = k * 3;
         rgb[j] = gRGB[m]; rgb[j + 1] = gRGB[m + 1]; rgb[j + 2] = gRGB[m + 2];
@@ -504,8 +646,14 @@ function scene(t, alternate = true) {
       }
     }
     // ---- sky: gradient + drifting cirrus + cumulus + horizon haze
-    if (half >= 0 && (r & 1) !== half && isSky[i]) continue;   // still holds last frame's sky colour
-    const ux = Xc[c] / ROWS, uy = (r + 0.5) / ROWS;
+    const blown = windy && !night && Math.abs(mx) + Math.abs(my) > 0.05;   // moving clouds need every row; stars stay put
+    if (half >= 0 && (r & 1) !== half && isSky[i] && !blown) continue;   // still holds last frame's sky colour
+    let ux = Xc[c] / ROWS, uy = (r + 0.5) / ROWS, ci = i;      // ci: the cell this spot's cloud came from
+    if (blown) {
+      ux -= mx / ROWS; uy -= my / ROWS;
+      const cc = Math.min(COLS - 1, Math.max(0, Math.round(c - mx / ASPECT)));
+      ci = Math.min(Math.max(0, Math.round(r - my)), Math.min(ROWS - 1, Math.floor(HOR[cc] + 5))) * COLS + cc;
+    }
     if (night) {
       const f = 0.92 + 0.16 * vn(ux * 3 - tc * 0.06, uy * 3 + tc * 0.02);   // the glow breathes slowly
       let nr = nightRGB[j] * f, ng = nightRGB[j + 1] * f, nb = nightRGB[j + 2] * f;
@@ -519,19 +667,19 @@ function scene(t, alternate = true) {
       continue;
     }
     let cl = 0, cr = skyBase[j], cg = skyBase[j + 1], cb = skyBase[j + 2], L = skyLum[i];
-    const bw = bandW[i];
+    const bw = bandW[ci];
     if (bw > 0.06) {                                           // streaks stretched along each strand
-      const tx = bandTx[i], ty = bandTy[i];
+      const tx = bandTx[ci], ty = bandTy[ci];
       const along = ux * tx + uy * ty, across = -ux * ty + uy * tx;
       const n = fbm(along * 5 - tc * 0.012, across * 70 + tc * 0.01, 4);
-      cl = bw * bw * bandK[i] * (0.4 + 0.7 * smoothstep(0.4, 0.72, n));   // soft veil + streaks
+      cl = bw * bw * bandK[ci] * (0.4 + 0.7 * smoothstep(0.4, 0.72, n));   // soft veil + streaks
     }
     {                                                          // scattered high wisps everywhere
       const a = ux * 0.94 - uy * 0.34, b = ux * 0.34 + uy * 0.94;
       const n = fbm(a * 6 - tc * 0.01, b * 40, 3);
       cl = Math.max(cl, 0.35 * smoothstep(0.66, 0.86, n));
     }
-    const cm = cumW[i];
+    const cm = cumW[ci];
     if (cm > -0.4) {                                           // puffy cloud with churning edges
       const m = cm + 0.45 * (fbm(ux * 22 + tc * 0.01, uy * 22 - tc * 0.006, 4) - 0.5);
       const cu = smoothstep(0, 0.22, m);
@@ -663,9 +811,10 @@ function draw(frame) {
       // each cell joins a random group; groups' change moments are spread evenly across the cycle
       skyPhase[r * COLS + c] = ng ? Math.floor((hash3(r, c, 9) % ng) * sf / ng) : hash3(r, c, 5) % (sf || 1);
   }
+  const touched = hot && settings.letters;
   for (let i = 0, r = 0, c = 0; i < N; i++, c++) {
     if (c === COLS) { c = 0; r++; }
-    const j = i * 3;
+    const j = i * 3, ht = touched ? heat[i] : 0, sv = shoved ? shove[i] : 0;
     const sh = (1 + 0.5 * (lum[i] - 0.55)) * B0;              // lum is now just local shading
     let tr = bg0 + (rgb[j] * sh - bg0) * FADE, tg = bg1 + (rgb[j + 1] * sh - bg1) * FADE, tb = bg2 + (rgb[j + 2] * sh - bg2) * FADE;
     // behind marked text: thinner glyphs, paler colour. Core cells are always pale; edge cells flicker in and out.
@@ -687,6 +836,8 @@ function draw(frame) {
     const cov = Math.max(BCOV[level], Math.min(need, maxCov));
     let gidx = fidx;
     if (isSky[i]) gidx = sf ? Math.floor((frame + skyPhase[i]) / sf) : 0;   // sky: slow, staggered twinkle instead of whole-sky jumps
+    if (ht > 0.3) level = isSky[i] ? Math.max(level, 4) : Math.min(level, 3);   // petals are heavier letters, sky is thin ones
+    if (ht > 0 || sv > 0.04 || sv < -0.04) gidx = 100000 + (frame >> 1);     // touched letters shuffle quickly
     const ch = START[level] + hash3(r, c, gidx) % COUNT[level];
     // scale all channels together (clamping each one alone would skew the hue, e.g. sky blue -> navy)
     const dr = tr - P0, dg = tg - P1, db = tb - P2;
@@ -706,9 +857,19 @@ function draw(frame) {
     if (lit) {                                                // behind marked text: same glyph colour, pulled toward the background
       gr = bg0 + (gr - bg0) * keep; gg = bg1 + (gg - bg1) * keep; gb = bg2 + (gb - bg2) * keep;
     }
+    if (ht > 0) {
+      const set = isSky[i] ? TOUCH_SKY : TOUCH_FIELD, to = set[hash3(r >> 1, c >> 2, 62) % set.length], k = Math.min(1, ht * 1.6);
+      gr += (to[0] - gr) * k; gg += (to[1] - gg) * k; gb += (to[2] - gb) * k;
+    }
     const pr = gr * 255 | 0, pg = gg * 255 | 0, pb = gb * 255 | 0;
     const rgbBits = (pb << 16) | (pg << 8) | pr;
-    const o0 = (r * CH) * W + c * CW, g = INK[ch], off = g.off, ga = g.a;
+    let o0 = (r * CH) * W + c * CW;
+    if (sv) {                                                  // thrown straight away from the mouse (or, springing back, a little past home)
+      const far = sv * settings.dragScatter * (10 + hash3(r, c, 64) % 26);
+      const x = Math.min(W - CW, Math.max(0, Math.round(c * CW + shoveX[i] * far))), yy = Math.min(H - CH, Math.max(0, Math.round(r * CH + shoveY[i] * far)));
+      o0 = yy * W + x;
+    }
+    const g = INK[ch], off = g.off, ga = g.a;
     for (let k = 0; k < off.length; k++) px32[o0 + off[k]] = ga[k] | rgbBits;   // alpha = glyph coverage
   }
   actx.putImageData(img, 0, 0);
@@ -782,7 +943,7 @@ function tick(now) {
     // the fade-in's clock starts at the first frame actually drawn (building the field can take a good part of a
     // second, and a clock started at page load would have the fade mostly over before anything appeared)
     if (env.playIntro) { if (!introStart) introStart = Date.now(); FADE = smoothstep(0, 1.2, (Date.now() - introStart) / 1000); }
-    scene(t); draw(Math.floor(t * FPS));
+    coolLetters(); scene(t); draw(Math.floor(t * FPS));
     if (!ready) { ready = true; notify({ type: "ready" }); }
     if (env.saveFrames && FADE >= 1 && ++framesDrawn % 12 === 1) { const data = saveFrame(); notify({ type: "frame", cols: COLS, night: !!settings.night, data }, [data.buffer]); }
   }
@@ -807,6 +968,18 @@ function handle(m) {
   } else if (m.type === "ink") {                               // text moved: new letter / element boxes
     inkBoxes = m.boxes; elBoxes = m.elBoxes; inkVersion++;
     if (REDUCED) still();
+  } else if (m.type === "wind") {                             // the mouse moved over the picture
+    blow(m.x0, m.y0, m.x1, m.y1, m.ms);
+    mouse = { x: m.x1 * WU, y: m.y1 * ROWS, down: m.down };
+    if (heat) touch(m.x0 * WU, m.y0 * ROWS, mouse.x, mouse.y, m.down);
+  } else if (m.type === "up") {
+    if (mouse) mouse.down = false;
+  } else if (m.type === "press") {
+    blot = Math.random() * 500;
+    mouse = { x: m.x * WU, y: m.y * ROWS, down: true };
+    if (heat) touch(mouse.x, mouse.y, mouse.x, mouse.y, true);
+  } else if (m.type === "leave") {
+    mouse = null;
   } else if (m.type === "settings") {
     Object.assign(settings, m.settings);
     if (REDUCED && "night" in m.settings) scene(5, false);
@@ -888,6 +1061,33 @@ window.asciiField = new Proxy(settings, {
     return true;
   },
 });
+
+// ---- wind: tell the scene where the mouse (or a dragged finger) went, as fractions of the whole picture
+if (frameEl && !REDUCED) {
+  frameEl.style.touchAction = "pan-y pinch-zoom";              // sideways drags blow the field; up and down still scrolls
+  let last = null;
+  const at = (e) => {
+    const b = view.getBoundingClientRect(), ratio = viewW() / viewH();
+    const w = Math.max(b.width, b.height * ratio), h = w / ratio;   // object-fit: cover, so part may be cropped away
+    const crop = parseFloat(getComputedStyle(view).objectPosition) / 100;
+    return { x: (e.clientX - b.left - (b.width - w) * crop) / w, y: (e.clientY - b.top - (b.height - h) / 2) / h, time: e.timeStamp };
+  };
+  addEventListener("pointermove", (e) => {
+    const p = at(e), out = p.x < -0.1 || p.x > 1.1 || p.y < -0.2 || p.y > 1.2;
+    if (last && !out && p.time - last.time < 200) send({ type: "wind", x0: last.x, y0: last.y, x1: p.x, y1: p.y, ms: p.time - last.time, down: !!(e.buttons & 1) });
+    if (out && last) send({ type: "leave" });
+    last = out ? null : p;
+  }, { passive: true });
+  addEventListener("pointerdown", (e) => { last = at(e); }, { passive: true });
+  const press = (e) => { const p = at(e); send({ type: "press", x: p.x, y: p.y }); };
+  frameEl.addEventListener("pointerdown", (e) => { if (e.pointerType === "mouse" && e.button === 0) press(e); });
+  frameEl.addEventListener("click", (e) => { if (e.pointerType !== "mouse") { press(e); leave(); } });   // a finger: only a real tap, not the start of a scroll
+  const leave = () => { last = null; send({ type: "leave" }); };
+  for (const type of ["pointercancel", "blur"]) addEventListener(type, leave);
+  addEventListener("pointerup", (e) => { if (e.pointerType === "mouse") send({ type: "up" }); else leave(); });
+  frameEl.style.userSelect = frameEl.style.webkitUserSelect = "none";   // dragging here plays with the photo, it doesn't select text
+  document.documentElement.addEventListener("pointerleave", leave);
+}
 
 // ---- letters: the ink box of every visible character, in document coordinates (rebuilt when layout changes)
 const inkCtx = document.createElement("canvas").getContext("2d"), inkCache = new Map();
