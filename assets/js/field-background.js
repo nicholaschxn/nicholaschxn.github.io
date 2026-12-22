@@ -1089,7 +1089,11 @@ try { visitStart = +sessionStorage.getItem(CLOCK_KEY) || 0; } catch (e) {}
 const nav = performance.getEntriesByType && performance.getEntriesByType("navigation")[0];
 const reloaded = !!nav && nav.type === "reload";               // the visitor hit refresh (clicking a link is "navigate")
 const playIntro = (!visitStart || reloaded) && (settings.introPaths || []).includes(location.pathname);
-if (!visitStart) { visitStart = Date.now(); try { sessionStorage.setItem(CLOCK_KEY, String(visitStart)); } catch (e) {} }
+if (!visitStart) visitStart = Date.now();
+const keepClock = () => { try { sessionStorage.setItem(CLOCK_KEY, String(visitStart)); } catch (e) {} };
+keepClock();
+// anything stored while the browser prepares a page before it's clicked is thrown away, so store it again on arrival
+if (document.prerendering) document.addEventListener("prerenderingchange", keepClock, { once: true });
 const viewMsg = () => ({ type: "view", vw: viewW(), vh: viewH(), sx: scrollX, sy: scrollY });
 const env = { reduced: REDUCED, visitStart, playIntro, vw: viewW(), vh: viewH(), sx: scrollX, sy: scrollY };
 
