@@ -17,10 +17,16 @@ const settings = {
   lettersFade: 0.4, // seconds for a touched letter to go back
   dragScatter: 1.0, // (framed look) pressing the mouse, or holding and dragging, throws letters aside: how far (0 = off)
   dragReach: 8,  // how wide a path that clears, in rows of letters
-  dragBurst: 5.0, // the moment of a press throws letters this many times wider; they spring back to dragReach if the mouse stays down (1 = no burst)
+  dragBurst: 5.0, // a click sends out a ring that reaches this many times further than that
   dragNoise: 0.6, // how uneven its shape is: 0 = a neat circle, 1 = very ragged. A new shape every press
   dragChurn: 0.5, // how fast that shape keeps changing while the mouse is held down (0 = it holds still)
   dragFade: 0.5, // roughly how many seconds thrown letters take to spring back
+  clickPunch: 1.15, // how far a click's ring throws letters (they always land on the letter grid)
+  clickTravel: 0.28, // seconds the ring takes to reach its edge: lower = hits harder
+  clickKick: 4, // how explosively it starts: 1 = a steady speed, higher = bursts out at once, then slows toward its edge
+  clickFocus: 0.45, // how much harder it hits in the middle than at the edge (0 = the same all over)
+  clickFade: 0.2, // roughly how many seconds its letters take to snap back
+  clickNoise: 0.35, // how uneven the ring is: 0 = a neat circle, 1 = very ragged
   clouds: 1.0,   // how fast the clouds drift and churn
   bg: "#fdfdfd",  // colour behind the glyphs; light or dark both work (e.g. "#000")
   skyHue: -10,   // degrees to rotate the sky colour: negative = more cyan/teal, positive = more violet
@@ -202,8 +208,9 @@ function setup(lite = false) {
   sway = DEPTH.map((d) => 0.15 + 2.4 * Math.pow(d, 1.5));
   buildSky(); buildGround(); nightRGB = null; setupWind();
   }
-  [heat, grip, shove, shoveV, shoveX, shoveY] = [0, 0, 0, 0, 0, 0].map(() => new Float32Array(N));
+  [heat, grip, shove, shoveV, shoveX, shoveY, blast, wait] = Array(8).fill(0).map(() => new Float32Array(N));
   [reach, wasReach] = [0, 0].map(() => ({ lo: new Int16Array(ROWS).fill(COLS), hi: new Int16Array(ROWS).fill(-1) }));
+  clicked = new Uint8Array(N); pressed = null;
   hot = shoved = false; hotBox = shoveBox = thrown = wasThrown = drawBox = null;
 
   W = COLS * CW; H = ROWS * CH;
@@ -286,13 +293,16 @@ function stepWind() {
 // ---- touched letters: each letter remembers how recently the mouse was on it (1 = right now, fading to 0).
 // heat: the mouse passed over it (colour). grip: the pressed mouse is on it, pushing it away. shove: how far it has gone (1 = all
 // the way), shoveX/Y = which way, shoveV = its speed. Let go of, a letter springs home and a little past, like water settling.
+// A click sends out a ring: blast = how hard it will hit a letter, wait = seconds until it gets there. clicked = 1 while a letter is
+// moving because of a click: those jump in whole letter spaces, so the ring is drawn at the picture's own resolution.
+let blast, wait, clicked, pressed = null;                      // pressed: a press that may still turn out to be just a click
 let heat, grip, shove, shoveV, shoveX, shoveY, hot = false, shoved = false, heatLast = 0, mouse = null, hotBox = null, shoveBox = null, thrown = null, wasThrown = null, reach = null, wasReach = null, drawBox = null, blot = 0;   // blot: picks the shape of this press
 // boxes of cells, [first row, last row, first column, last column], so each step only visits letters that are doing something
 const join = (a, b) => (!a ? b : !b ? a : [Math.min(a[0], b[0]), Math.max(a[1], b[1]), Math.min(a[2], b[2]), Math.max(a[3], b[3])]);
 function touch(x0, y0, x1, y1, down, burst = 0) {              // mark the letters along a line, in rows of the picture
   if (!(down ? settings.dragScatter > 0 : settings.letters)) return;
   const R = Math.max(1, down ? settings.dragReach * (1 + (settings.dragBurst - 1) * burst) : settings.lettersReach), mark = down ? grip : heat;
-  const rough = down ? clamp(settings.dragNoise) : 0, far = R * (1 + 0.9 * rough), T = performance.now() / 1000 * settings.dragChurn;
+  const rough = down ? clamp(burst ? settings.clickNoise : settings.dragNoise) : 0, rag = burst ? Math.min(1, rough / 0.6) : 1, far = R * (1 + 0.9 * rough), T = performance.now() / 1000 * settings.dragChurn;
   const steps = Math.min(60, Math.ceil(Math.hypot(x1 - x0, y1 - y0) / (R / 3)) || 1);
   for (let q = 1; q <= steps; q++) {
     const x = x0 + (x1 - x0) * q / steps, y = y0 + (y1 - y0) * q / steps;
@@ -307,19 +317,30 @@ function touch(x0, y0, x1, y1, down, burst = 0) {              // mark the lette
       if (rough) {                                             // big lobes plus smaller bumps, sliding past each other so the shape keeps changing
         const n = 0.4 * vn(Xc[c] * 0.16 + blot + T * 0.9, r * 0.16 + blot) + 0.35 * vn(Xc[c] * 0.19 - blot - T * 0.7, r * 0.19 + T * 0.6) + 0.25 * vn(Xc[c] * 0.45, r * 0.45 + blot - T * 1.6);
         d /= Math.max(0.25, 1 + rough * 3.2 * (n - 0.5));
-        turn = rough * 0.9 * Math.sin((hash3(r, c, 65) % 628) / 100 + T * 2.2);   // radians off straight-out
+        if (!burst) turn = rough * 0.9 * Math.sin((hash3(r, c, 65) % 628) / 100 + T * 2.2);   // radians off straight-out
       }
-      const h = (1 - smoothstep(0.45, 1, d / R + (hash3(r, c, 61) % 100) / 250)) * (1 + 0.35 * (settings.dragBurst - 1) * burst);   // ragged edge: neighbours let go at different times
+      const h = (1 - smoothstep(0.45, 1, d / R + 0.2 + ((hash3(r, c, 61) % 100) / 250 - 0.2) * rag)) * (1 + 0.35 * (settings.dragBurst - 1) * burst);   // ragged edge: neighbours let go at different times
       const i = r * COLS + c;
-      if (h > mark[i]) { mark[i] = h; if (down) { const L = Math.hypot(dx, dy) + 0.5, cs = Math.cos(turn), sn = Math.sin(turn); shoveX[i] = (dx * cs - dy * sn) / L; shoveY[i] = (dx * sn + dy * cs) / L; } }
+      if (burst) {
+        const near = Math.min(1, d / R), L = Math.hypot(dx, dy) + 0.5;
+        if (h < 0.02) continue;
+        blast[i] = h * (1 - settings.clickFocus * near); shoveX[i] = dx / L; shoveY[i] = dy / L;
+        const when = settings.clickTravel * (1 - Math.pow(1 - near, 1 / Math.max(1, settings.clickKick))) + (hash3(r, c, 68) % 100) / 100 * 0.03 * near;
+        wait[i] = Math.max(1e-4, Math.floor(when / 0.03) * 0.03);   // it advances in small ticks; the middle goes at once
+      } else if (h > mark[i]) { mark[i] = h; if (down) { clicked[i] = 0; const L = Math.hypot(dx, dy) + 0.5, cs = Math.cos(turn), sn = Math.sin(turn); shoveX[i] = (dx * cs - dy * sn) / L; shoveY[i] = (dx * sn + dy * cs) / L; } }
     }
   }
   if (down) shoved = !!shoveBox; else hot = !!hotBox;           // (nothing, if the mouse is just outside the picture)
 }
+// a press only starts holding letters aside once it has lasted a moment or moved; until then it's a click
+function justClick() {
+  if (pressed && (performance.now() - pressed.time > 180 || Math.hypot(mouse.x - pressed.x, mouse.y - pressed.y) > 2)) pressed = null;
+  return !!pressed;
+}
 function coolLetters() {
   const now = performance.now(), dt = Math.min(0.1, (now - heatLast) / 1000);
   heatLast = now;
-  if (mouse) touch(mouse.x, mouse.y, mouse.x, mouse.y, mouse.down);   // a resting mouse keeps hold of its letters
+  if (mouse && !(mouse.down && justClick())) touch(mouse.x, mouse.y, mouse.x, mouse.y, mouse.down);   // a resting mouse keeps hold of its letters
   if (hot) coolHeat(dt / Math.max(0.05, settings.lettersFade));
   if (shoved) springBack(dt);
 }
@@ -335,29 +356,30 @@ function coolHeat(by) {
 }
 const rowLo = new Int16Array(ROWS), rowHi = new Int16Array(ROWS);
 function springBack(dt) {
-  const w0 = 6 / Math.max(0.1, settings.dragFade), out = 1 - Math.exp(-dt * 35), h = dt / 3, [r0, r1, c0, c1] = shoveBox;
+  const w0 = 6 / Math.max(0.1, settings.dragFade), wC = 6 / Math.max(0.1, settings.clickFade), out = 1 - Math.exp(-dt * 35), outC = 1 - Math.exp(-dt * 120), h = dt / 3, [r0, r1, c0, c1] = shoveBox;
   let a0 = ROWS, a1 = -1, b0 = COLS, b1 = -1, most = 0;
   rowLo.fill(COLS); rowHi.fill(-1);
   for (let r = r0; r <= r1; r++) for (let c = c0, i = r * COLS + c0; c <= c1; c++, i++) {
-    const g = grip[i];
-    if (!g && !shove[i]) continue;
+    if (wait[i] > 0 && (wait[i] -= dt) <= 0) { wait[i] = 0; grip[i] = Math.max(grip[i], blast[i]); clicked[i] = 1; }
+    const g = grip[i], byClick = clicked[i];
+    if (!g && !shove[i] && !wait[i]) continue;
     dirty[i] = 1;
     if (r < a0) a0 = r; if (r > a1) a1 = r; if (c < b0) b0 = c; if (c > b1) b1 = c;
     if (c < rowLo[r]) rowLo[r] = c; if (c > rowHi[r]) rowHi[r] = c;
-    if (g > shove[i]) { shove[i] += (g - shove[i]) * out; shoveV[i] = 0; }
+    if (g > shove[i]) { shove[i] += (g - shove[i]) * (byClick ? outC : out); shoveV[i] = 0; }
     else {
-      const w = w0 * (0.85 + (i * 7919 % 31) / 100), k = w * w * h, f = Math.exp(-2 * 0.38 * w * h);   // each letter at its own pace
+      const w = (byClick ? wC : w0) * (0.85 + (i * 7919 % 31) / 100), k = w * w * h, f = Math.exp(-2 * (byClick ? 0.9 : 0.38) * w * h);   // each letter at its own pace
       let a = shove[i], v = shoveV[i];
       for (let q = 0; q < 3; q++) { v = (v - k * (a - g)) * f; a += v * h; }
       if (!g && Math.abs(a) < 0.012 && Math.abs(v) < 0.1) a = v = 0;
       shove[i] = a; shoveV[i] = v;
     }
-    if (Math.abs(shove[i]) > most) most = Math.abs(shove[i]);
-    grip[i] = Math.max(0, g - dt / 0.15);                      // lets go soon after the mouse does (long enough for a quick click to show)
+    most = Math.max(most, Math.abs(shove[i]) * (byClick ? settings.clickPunch : settings.dragScatter));
+    grip[i] = Math.max(0, g - dt / 0.15 * (byClick ? Math.max(1, g * g) : 1));                      // lets go soon after the mouse does (long enough for a quick click to show)
   }
   shoved = a1 >= 0; shoveBox = shoved ? [a0, a1, b0, b1] : null;
   // everywhere those letters can land: a box, and within it the stretch of each row (reach)
-  const far = most * settings.dragScatter * 36, y = Math.ceil(far / CH) + 1, x = Math.ceil(far / CW) + 1;
+  const far = most * 36, y = Math.ceil(far / CH) + 1, x = Math.ceil(far / CW) + 1;
   thrown = shoved ? [Math.max(0, a0 - y), Math.min(ROWS - 1, a1 + y), Math.max(0, b0 - x), Math.min(COLS - 1, b1 + x)] : null;
   reach.lo.fill(COLS); reach.hi.fill(-1);
   for (let r = a0; r <= a1; r++) {
@@ -930,8 +952,9 @@ function draw(frame, touchedOnly = false) {
     const rb = ((gb * 255 | 0) << 16) | (gr * 255 | 0), g8 = gg * 255 | 0, bits = rb | (g8 << 8);
     let o0 = home;
     if (sv) {                                                  // thrown straight away from the mouse (or, springing back, a little past home)
-      const far = sv * settings.dragScatter * (10 + hash3(r, c, 64) % 26);
-      const x = Math.min(W - CW, Math.max(0, Math.round(c * CW + shoveX[i] * far))), yy = Math.min(H - CH, Math.max(0, Math.round(r * CH + shoveY[i] * far)));
+      const snap = clicked[i], far = sv * (snap ? settings.clickPunch : settings.dragScatter) * (10 + hash3(r, c, 64) % 26);
+      const mx = snap ? Math.round(shoveX[i] * far / CW) * CW : shoveX[i] * far, my = snap ? Math.round(shoveY[i] * far / CH) * CH : shoveY[i] * far;
+      const x = Math.min(W - CW, Math.max(0, Math.round(c * CW + mx))), yy = Math.min(H - CH, Math.max(0, Math.round(r * CH + my)));
       o0 = yy * W + x;
     } else {
       if (was === ch && shownBits[i] === bits) continue;       // already on screen
@@ -1021,13 +1044,14 @@ function handle(m) {
   } else if (m.type === "wind") {                             // the mouse moved over the picture
     blow(m.x0, m.y0, m.x1, m.y1, m.ms);
     mouse = { x: m.x1 * WU, y: m.y1 * ROWS, down: m.down };
-    if (heat) touch(m.x0 * WU, m.y0 * ROWS, mouse.x, mouse.y, m.down);
+    if (heat && !(m.down && justClick())) touch(m.x0 * WU, m.y0 * ROWS, mouse.x, mouse.y, m.down);
   } else if (m.type === "up") {
     if (mouse) mouse.down = false;
   } else if (m.type === "press") {
     blot = Math.random() * 500;
     mouse = { x: m.x * WU, y: m.y * ROWS, down: true };
-    if (heat) touch(mouse.x, mouse.y, mouse.x, mouse.y, true, 1);   // one wide kick; after that only the normal size is held, so the rest springs home as after a click
+    if (heat) touch(mouse.x, mouse.y, mouse.x, mouse.y, true, 1);
+    pressed = { x: mouse.x, y: mouse.y, time: performance.now() };
   } else if (m.type === "leave") {
     mouse = null;
   } else if (m.type === "settings") {
