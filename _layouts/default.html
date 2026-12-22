@@ -52,11 +52,47 @@
       });
       document.addEventListener("DOMContentLoaded", () => apply(root.dataset.theme === "dark"));
       addEventListener("pageshow", (e) => { if (e.persisted) apply(saved()); });   // came back with the Back button
+      document.addEventListener("prerenderingchange", () => apply(saved()));       // this page was loaded early; the theme may have changed since
     })();
   </script>
   {%- endif %}
   <!-- don't show the page until the background has drawn its first frame (avoids a white flash between pages) -->
+  {%- if site.look == 'framed' and page.url == '/' %}
+  <!-- except when the photo is going to fade in from blank anyway (first visit or refresh): then show the menu right away -->
+  <script>
+    (() => {
+      let seen = false;
+      try { seen = !!sessionStorage.getItem("asciiFieldStart"); } catch (e) {}
+      const nav = performance.getEntriesByType("navigation")[0];
+      if (seen && !(nav && nav.type === "reload")) document.write('<link rel="expect" href="#ascii-ready" blocking="render">');
+    })();
+  </script>
+  {%- else %}
   <link rel="expect" href="#ascii-ready" blocking="render">
+  {%- endif %}
+  {%- if site.look == 'framed' %}
+  <!-- open other pages instantly: the menu's pages (a few KB each) are downloaded in advance, and hovering or pressing any
+       link gets that whole page ready -->
+  <script type="speculationrules">
+  {
+    "prefetch": [{ "urls": [{% if page.url != '/' %}"{{ '/' | relative_url }}", {% endif %}{% assign others = site.nav | where_exp: "item", "item.url != page.url" %}{% for item in others %}"{{ item.url | relative_url }}"{% unless forloop.last %}, {% endunless %}{% endfor %}], "eagerness": "immediate" }],
+    "prerender": [{ "where": { "and": [{ "href_matches": "{{ '/*' | relative_url }}" }, { "not": { "href_matches": "{{ '/assets/*' | relative_url }}" } }, { "not": { "selector_matches": "[target=_blank]" } }] }, "eagerness": "eager" }]
+  }
+  </script>
+  <!-- the same idea for browsers without that (Safari, Firefox): download the page as soon as its link is hovered or touched -->
+  <script>
+    if (!(HTMLScriptElement.supports && HTMLScriptElement.supports("speculationrules"))) {
+      const got = new Set([location.pathname]);
+      const early = (e) => {
+        const a = e.target.closest && e.target.closest("a[href]");
+        if (!a || a.target === "_blank" || a.origin !== location.origin || a.pathname.startsWith("{{ '/assets/' | relative_url }}") || got.has(a.pathname)) return;
+        got.add(a.pathname);
+        fetch(a.href).catch(() => {});                          // kept in the browser's cache, where the click finds it
+      };
+      for (const type of ["pointerover", "touchstart", "focusin"]) document.addEventListener(type, early, { passive: true });
+    }
+  </script>
+  {%- endif %}
   {%- comment -%} MathJax is big, so it only loads on pages that contain math ($...$ or \( \)), or that set `math: true` in their front matter. {%- endcomment -%}
   {%- if page.math or content contains '$' or content contains '\(' %}
   <script>

@@ -17,6 +17,7 @@ const settings = {
   lettersFade: 0.4, // seconds for a touched letter to go back
   dragScatter: 1.0, // (framed look) pressing the mouse, or holding and dragging, throws letters aside: how far (0 = off)
   dragReach: 8,  // how wide a path that clears, in rows of letters
+  dragBurst: 2.0, // the moment of a press throws letters this many times wider; they spring back to dragReach if the mouse stays down (1 = no burst)
   dragNoise: 0.6, // how uneven its shape is: 0 = a neat circle, 1 = very ragged. A new shape every press
   dragChurn: 0.5, // how fast that shape keeps changing while the mouse is held down (0 = it holds still)
   dragFade: 0.8, // roughly how many seconds thrown letters take to spring back
@@ -28,8 +29,6 @@ const settings = {
   grassSat: 2,
   flowerHue: 0,  // petals: negative = toward magenta/purple, positive = toward red/orange
   flowerSat: 1.5,
-  paper: 0,      // how much of the colour the backdrop carries (0 = plain bg, glyphs only)
-  glow: 0,     // bloom strength (0 = off)
   flicker: 4,    // frames between glyph reshuffles (higher = calmer)
   skyFlicker: 24, // frames each sky glyph holds before changing (higher = calmer, 0 = still)
   skyGroups: 4,   // timing groups: 0 = every cell on its own clock, 1 = whole sky in sync, 4 = four random groups, ...
@@ -157,7 +156,8 @@ const ctx = view.getContext("2d");
 let COLS, N, WU, Xc, HOR, DEPTH, lum, rgb;
 let skyBase, skyLum, bandW, bandK, bandTx, bandTy, cumW;
 let gL, gRGB, gA, isSky, FADE = 0;
-let W, H, ascii, actx, img, px32, glows, paperCv, pctx, pimg, ppx;
+let W, H, img, px32;                                           // the picture's pixels, kept between frames: only letters that changed are redrawn
+let shown, shownBits, shownG, dirty, src, sway, redrawAll = true;   // per cell: glyph / colour / shuffle on screen, needs a look, field cell it shows, sway size
 let INK, skyPhase, skyPhaseKey = "";   // per-glyph inked pixels; per-cell sky twinkle offsets
 
 // sweeping cirrus strands, in (fraction of width, fraction of height)
@@ -199,23 +199,23 @@ function setup(lite = false) {
   }
   for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++)
     DEPTH[r * COLS + c] = clamp((r + 0.5 - HOR[c]) / (ROWS - HOR[c]));
+  sway = DEPTH.map((d) => 0.15 + 2.4 * Math.pow(d, 1.5));
   buildSky(); buildGround(); nightRGB = null; setupWind();
-  [heat, grip, shove, shoveV, shoveX, shoveY] = [0, 0, 0, 0, 0, 0].map(() => new Float32Array(N)); shoved = false; hot = false;
   }
+  [heat, grip, shove, shoveV, shoveX, shoveY] = [0, 0, 0, 0, 0, 0].map(() => new Float32Array(N));
+  [reach, wasReach] = [0, 0].map(() => ({ lo: new Int16Array(ROWS).fill(COLS), hi: new Int16Array(ROWS).fill(-1) }));
+  hot = shoved = false; hotBox = shoveBox = thrown = wasThrown = drawBox = null;
 
   W = COLS * CW; H = ROWS * CH;
   view.width = W; view.height = H;
-  ascii = mkCanvas(W, H);
-  actx = ascii.getContext("2d");
-  img = actx.createImageData(W, H); px32 = new Uint32Array(img.data.buffer);
-  paperCv = mkCanvas(COLS, ROWS);
-  pctx = paperCv.getContext("2d"); pimg = pctx.createImageData(COLS, ROWS); ppx = pimg.data;
-  glows = [2, 4, 8].map((s) => mkCanvas(Math.ceil(W / s), Math.ceil(H / s)));
-  // each glyph as a list of its inked pixels only: offsets into the canvas row layout + alpha already in the top byte
+  img = new ImageData(W, H); px32 = new Uint32Array(img.data.buffer);
+  shown = new Int16Array(N); shownBits = new Int32Array(N); shownG = new Int32Array(N);
+  dirty = new Uint8Array(N).fill(1); src = new Int32Array(N).fill(-1); redrawAll = true;
+  // each glyph as a list of its inked pixels only: offsets into the canvas row layout + how solid each is (0..256)
   INK = MASKS.map((m) => {
     const off = [], a = [];
-    for (let yy = 0, mi = 0; yy < CH; yy++) for (let x = 0; x < CW; x++, mi++) if (m[mi]) { off.push(yy * W + x); a.push(m[mi] << 24); }
-    return { off: Int32Array.from(off), a: Uint32Array.from(a) };
+    for (let yy = 0, mi = 0; yy < CH; yy++) for (let x = 0; x < CW; x++, mi++) if (m[mi]) { off.push(yy * W + x); a.push(Math.round(m[mi] * 256 / 255)); }
+    return { off: Int32Array.from(off), a: Uint16Array.from(a) };
   });
   skyPhaseKey = "";
   notify({ type: "geometry", cols: COLS });              // the page lines its selection overlay up with this grid
@@ -226,11 +226,11 @@ function setup(lite = false) {
 // scene is then sampled that much off-centre. Grass springs back and sways a few times; clouds curl and drift back.
 // While nothing is moving windOn is false and none of this runs. Distances are in rows of the picture.
 const WX = 8, WY = 5, REACH = 12;                              // columns / rows per grid square, radius of a push
-let windOn = false, windLast = 0, GC = 0, GR = 0, wdx, wdy, wvx, wvy, wSky;
+let windOn = false, windLast = 0, GC = 0, GR = 0, wdx, wdy, wvx, wvy, wSky, wOn;
 function setupWind() {
   GC = Math.ceil(COLS / WX) + 2; GR = Math.ceil(ROWS / WY) + 2;
   [wdx, wdy, wvx, wvy] = [0, 0, 0, 0].map(() => new Float32Array(GC * GR));
-  wSky = new Uint8Array(GC * GR); windOn = false;
+  wSky = new Uint8Array(GC * GR); wOn = new Uint8Array(GC * GR); windOn = false;
   for (let b = 0; b < GR; b++) for (let a = 0; a < GC; a++) wSky[b * GC + a] = b * WY < HOR[Math.min(COLS - 1, a * WX)] - 2 ? 1 : 0;
 }
 // the mouse went from (x0, y0) to (x1, y1), as fractions of the picture, in ms milliseconds
@@ -275,22 +275,31 @@ function stepWind() {
     }
     most = Math.max(most, Math.abs(wdx[i]), Math.abs(wdy[i]), Math.abs(wvx[i]) * 0.2, Math.abs(wvy[i]) * 0.2);
   }
+  for (let b = 0; b < GR - 1; b++) for (let a = 0; a < GC - 1; a++) {
+    const g = b * GC + a, h = g + GC;
+    wOn[g] = Math.max(Math.abs(wdx[g]), Math.abs(wdx[g + 1]), Math.abs(wdx[h]), Math.abs(wdx[h + 1]),
+      Math.abs(wdy[g]), Math.abs(wdy[g + 1]), Math.abs(wdy[h]), Math.abs(wdy[h + 1])) > 0.03 ? 1 : 0;
+  }
   if (most < 0.08) { windOn = false; wdx.fill(0); wdy.fill(0); wvx.fill(0); wvy.fill(0); }
 }
 
 // ---- touched letters: each letter remembers how recently the mouse was on it (1 = right now, fading to 0).
 // heat: the mouse passed over it (colour). grip: the pressed mouse is on it, pushing it away. shove: how far it has gone (1 = all
 // the way), shoveX/Y = which way, shoveV = its speed. Let go of, a letter springs home and a little past, like water settling.
-let heat, grip, shove, shoveV, shoveX, shoveY, hot = false, shoved = false, heatLast = 0, mouse = null, blot = 0;   // blot: picks the shape of this press
-function touch(x0, y0, x1, y1, down) {                         // mark the letters along a line, in rows of the picture
+let heat, grip, shove, shoveV, shoveX, shoveY, hot = false, shoved = false, heatLast = 0, mouse = null, hotBox = null, shoveBox = null, thrown = null, wasThrown = null, reach = null, wasReach = null, drawBox = null, blot = 0;   // blot: picks the shape of this press
+// boxes of cells, [first row, last row, first column, last column], so each step only visits letters that are doing something
+const join = (a, b) => (!a ? b : !b ? a : [Math.min(a[0], b[0]), Math.max(a[1], b[1]), Math.min(a[2], b[2]), Math.max(a[3], b[3])]);
+function touch(x0, y0, x1, y1, down, burst = 0) {              // mark the letters along a line, in rows of the picture
   if (!(down ? settings.dragScatter > 0 : settings.letters)) return;
-  const R = Math.max(1, down ? settings.dragReach : settings.lettersReach), mark = down ? grip : heat;
+  const R = Math.max(1, down ? settings.dragReach * (1 + (settings.dragBurst - 1) * burst) : settings.lettersReach), mark = down ? grip : heat;
   const rough = down ? clamp(settings.dragNoise) : 0, far = R * (1 + 0.9 * rough), T = performance.now() / 1000 * settings.dragChurn;
   const steps = Math.min(60, Math.ceil(Math.hypot(x1 - x0, y1 - y0) / (R / 3)) || 1);
   for (let q = 1; q <= steps; q++) {
     const x = x0 + (x1 - x0) * q / steps, y = y0 + (y1 - y0) * q / steps;
     const r0 = Math.max(0, Math.floor(y - far)), r1 = Math.min(ROWS - 1, Math.ceil(y + far));
     const c0 = Math.max(0, Math.floor((x - far) / ASPECT)), c1 = Math.min(COLS - 1, Math.ceil((x + far) / ASPECT));
+    if (r0 > r1 || c0 > c1) continue;
+    if (down) shoveBox = join(shoveBox, [r0, r1, c0, c1]); else hotBox = join(hotBox, [r0, r1, c0, c1]);
     for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
       const dx = Xc[c] - x, dy = r + 0.5 - y;
       let d = Math.hypot(dx, dy), turn = 0;
@@ -300,46 +309,63 @@ function touch(x0, y0, x1, y1, down) {                         // mark the lette
         d /= Math.max(0.25, 1 + rough * 3.2 * (n - 0.5));
         turn = rough * 0.9 * Math.sin((hash3(r, c, 65) % 628) / 100 + T * 2.2);   // radians off straight-out
       }
-      const h = 1 - smoothstep(0.45, 1, d / R + (hash3(r, c, 61) % 100) / 250);   // ragged edge: neighbours let go at different times
+      const h = (1 - smoothstep(0.45, 1, d / R + (hash3(r, c, 61) % 100) / 250)) * (1 + 0.35 * (settings.dragBurst - 1) * burst);   // ragged edge: neighbours let go at different times
       const i = r * COLS + c;
       if (h > mark[i]) { mark[i] = h; if (down) { const L = Math.hypot(dx, dy) + 0.5, cs = Math.cos(turn), sn = Math.sin(turn); shoveX[i] = (dx * cs - dy * sn) / L; shoveY[i] = (dx * sn + dy * cs) / L; } }
     }
   }
-  if (down) shoved = true; else hot = true;
-}
-function cool(mark, by) {
-  let any = false;
-  for (let i = 0; i < N; i++) if (mark[i] > 0) { mark[i] = Math.max(0, mark[i] - by); any = true; }
-  return any;
+  if (down) shoved = !!shoveBox; else hot = !!hotBox;           // (nothing, if the mouse is just outside the picture)
 }
 function coolLetters() {
   const now = performance.now(), dt = Math.min(0.1, (now - heatLast) / 1000);
   heatLast = now;
   if (mouse) touch(mouse.x, mouse.y, mouse.x, mouse.y, mouse.down);   // a resting mouse keeps hold of its letters
-  if (hot) hot = cool(heat, dt / Math.max(0.05, settings.lettersFade));
-  if (shoved) shoved = springBack(dt);
+  if (hot) coolHeat(dt / Math.max(0.05, settings.lettersFade));
+  if (shoved) springBack(dt);
 }
+function coolHeat(by) {
+  const [r0, r1, c0, c1] = hotBox;
+  hotBox = null;
+  for (let r = r0; r <= r1; r++) for (let c = c0, i = r * COLS + c0; c <= c1; c++, i++) {
+    if (!(heat[i] > 0)) continue;
+    heat[i] = Math.max(0, heat[i] - by); dirty[i] = 1;
+    hotBox = join(hotBox, [r, r, c, c]);
+  }
+  hot = !!hotBox;
+}
+const rowLo = new Int16Array(ROWS), rowHi = new Int16Array(ROWS);
 function springBack(dt) {
-  const w0 = 6 / Math.max(0.1, settings.dragFade), out = 1 - Math.exp(-dt * 22), h = dt / 3;
-  let any = false;
-  for (let i = 0; i < N; i++) {
+  const w0 = 6 / Math.max(0.1, settings.dragFade), out = 1 - Math.exp(-dt * 35), h = dt / 3, [r0, r1, c0, c1] = shoveBox;
+  let a0 = ROWS, a1 = -1, b0 = COLS, b1 = -1, most = 0;
+  rowLo.fill(COLS); rowHi.fill(-1);
+  for (let r = r0; r <= r1; r++) for (let c = c0, i = r * COLS + c0; c <= c1; c++, i++) {
     const g = grip[i];
     if (!g && !shove[i]) continue;
-    any = true;
+    dirty[i] = 1;
+    if (r < a0) a0 = r; if (r > a1) a1 = r; if (c < b0) b0 = c; if (c > b1) b1 = c;
+    if (c < rowLo[r]) rowLo[r] = c; if (c > rowHi[r]) rowHi[r] = c;
     if (g > shove[i]) { shove[i] += (g - shove[i]) * out; shoveV[i] = 0; }
     else {
-      const w = w0 * (0.85 + (i * 7919 % 31) / 100), k = w * w * h, c = Math.exp(-2 * 0.38 * w * h);   // each letter at its own pace
+      const w = w0 * (0.85 + (i * 7919 % 31) / 100), k = w * w * h, f = Math.exp(-2 * 0.38 * w * h);   // each letter at its own pace
       let a = shove[i], v = shoveV[i];
-      for (let q = 0; q < 3; q++) { v = (v - k * (a - g)) * c; a += v * h; }
+      for (let q = 0; q < 3; q++) { v = (v - k * (a - g)) * f; a += v * h; }
       if (!g && Math.abs(a) < 0.012 && Math.abs(v) < 0.1) a = v = 0;
       shove[i] = a; shoveV[i] = v;
     }
+    if (Math.abs(shove[i]) > most) most = Math.abs(shove[i]);
     grip[i] = Math.max(0, g - dt / 0.15);                      // lets go soon after the mouse does (long enough for a quick click to show)
   }
-  return any;
+  shoved = a1 >= 0; shoveBox = shoved ? [a0, a1, b0, b1] : null;
+  // everywhere those letters can land: a box, and within it the stretch of each row (reach)
+  const far = most * settings.dragScatter * 36, y = Math.ceil(far / CH) + 1, x = Math.ceil(far / CW) + 1;
+  thrown = shoved ? [Math.max(0, a0 - y), Math.min(ROWS - 1, a1 + y), Math.max(0, b0 - x), Math.min(COLS - 1, b1 + x)] : null;
+  reach.lo.fill(COLS); reach.hi.fill(-1);
+  for (let r = a0; r <= a1; r++) {
+    if (rowHi[r] < 0) continue;
+    const lo = Math.max(0, rowLo[r] - x), hi = Math.min(COLS - 1, rowHi[r] + x);
+    for (let q = Math.max(0, r - y); q <= Math.min(ROWS - 1, r + y); q++) { if (lo < reach.lo[q]) reach.lo[q] = lo; if (hi > reach.hi[q]) reach.hi[q] = hi; }
+  }
 }
-// The colour trail: petals over the sky, sky over the field. Both sets are measured from the drawn picture (its letters, not the
-// paler colour they average out to), repeated in rough proportion to how common each one is. The petals are then softened a little.
 const TOUCH_SKY = ["#f03570", "#f03570", "#f03570", "#e87731", "#d82c8a", "#f23457", "#da2c98"].map(hex), TOUCH_FIELD = ["#028fc9", "#04abe4", "#04abe4", "#35bdec"].map(hex);
 
 // ================================================================ sky (static part)
@@ -604,12 +630,14 @@ function moonlit(j, kind) {
 }
 
 let sceneCount = 0;
+const S1 = new Float64Array(720), C1 = new Float64Array(720), S2 = new Float64Array(720), C2 = new Float64Array(720);
 function scene(t, alternate = true) {
-  // the sky drifts slowly, so each frame only recomputes every other row of it (rows near the hill are always done).
-  // Its own counter, not the frame number: frames get skipped when the browser is busy, which could starve one half.
+  // the sky drifts slowly, so each frame only recomputes every fourth row of it.
+  // Its own counter, not the frame number: frames get skipped when the browser is busy, which could starve some rows.
   const night = !!settings.night;
   if (night && !nightRGB) buildNight();
-  const half = alternate && night === wasNight ? sceneCount++ & 1 : -1;   // just switched: redo every row
+  const turn = alternate && night === wasNight ? [0, 2, 1, 3][sceneCount++ & 3] : -1;   // just switched: redo every row
+  if (night !== wasNight) src.fill(-1);
   wasNight = night;
   const skyTint = tintMatrix(settings.skyHue, settings.skySat, SKYM);
   const grassTint = tintMatrix(settings.grassHue, settings.grassSat, GRASSM);
@@ -618,10 +646,18 @@ function scene(t, alternate = true) {
   const gust = settings.wind * (0.7 + 0.3 * Math.sin(TAU * t / 11));
   if (windOn) stepWind();
   const windy = windOn;
-  for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
+  // the field's sway is two waves, sin(column part + row part); split up so there's no sine per letter
+  const a1 = TAU * t / 5, a2 = TAU * t / 3.1;
+  for (let c = 0; c < COLS; c++) {
+    const u = a1 - Xc[c] * 0.035, v = a2 + Xc[c] * 0.07;
+    S1[c] = 0.6 * Math.sin(u); C1[c] = 0.6 * Math.cos(u); S2[c] = 0.4 * Math.sin(v); C2[c] = 0.4 * Math.cos(v);
+  }
+  for (let r = 0; r < ROWS; r++) {
+   const sr1 = Math.sin(r * 0.06), cr1 = Math.cos(r * 0.06), sr2 = Math.sin(r * 0.02), cr2 = Math.cos(r * 0.02), skip = turn >= 0 && (r & 3) !== turn;
+   for (let c = 0; c < COLS; c++) {
     const i = r * COLS + c, j = i * 3;
     let mx = 0, my = 0;                                        // how far the mouse's wind has pushed this spot
-    if (windy) {
+    if (windy && wOn[(r / WY | 0) * GC + (c / WX | 0)]) {
       const a = c / WX | 0, b = r / WY | 0, g = b * GC + a, fx = c / WX - a, fy = r / WY - b;
       const p = (1 - fx) * (1 - fy), q = fx * (1 - fy), u = (1 - fx) * fy, v = fx * fy;
       mx = wdx[g] * p + wdx[g + 1] * q + wdx[g + GC] * u + wdx[g + GC + 1] * v;
@@ -630,12 +666,13 @@ function scene(t, alternate = true) {
     // ---- ground: sample the pre-rendered field with a travelling wind offset
     const d = DEPTH[i];
     if (r + 0.5 >= HOR[c] - 8) {
-      const amp = gust * (0.15 + 2.4 * Math.pow(d, 1.5));
-      const dx = amp * (0.6 * Math.sin(TAU * t / 5 - Xc[c] * 0.035 + r * 0.06) + 0.4 * Math.sin(TAU * t / 3.1 + Xc[c] * 0.07 - r * 0.02));
+      const dx = gust * sway[i] * (S1[c] * cr1 + C1[c] * sr1 + S2[c] * cr2 - C2[c] * sr2);
       const near = 0.35 + 0.65 * d;                            // the far edge of the field moves less
       const sc = Math.min(COLS - 1, Math.max(0, Math.round(c - (dx + mx * near) / ASPECT)));
       const k = (windy ? Math.min(ROWS - 1, Math.max(0, Math.round(r - my * near * 0.5))) : r) * COLS + sc;
       if (gA[k]) {
+        if (src[i] === k) continue;                            // same bit of field as last frame
+        src[i] = k; dirty[i] = 1;
         lum[i] = gL[k]; const m = k * 3;
         rgb[j] = gRGB[m]; rgb[j + 1] = gRGB[m + 1]; rgb[j + 2] = gRGB[m + 2];
         isSky[i] = 0;
@@ -647,7 +684,8 @@ function scene(t, alternate = true) {
     }
     // ---- sky: gradient + drifting cirrus + cumulus + horizon haze
     const blown = windy && !night && Math.abs(mx) + Math.abs(my) > 0.05;   // moving clouds need every row; stars stay put
-    if (half >= 0 && (r & 1) !== half && isSky[i] && !blown) continue;   // still holds last frame's sky colour
+    if (skip && isSky[i] && !blown) continue;   // still holds last frame's sky colour
+    src[i] = -1; dirty[i] = 1;
     let ux = Xc[c] / ROWS, uy = (r + 0.5) / ROWS, ci = i;      // ci: the cell this spot's cloud came from
     if (blown) {
       ux -= mx / ROWS; uy -= my / ROWS;
@@ -699,6 +737,7 @@ function scene(t, alternate = true) {
     }
     isSky[i] = 1;
     lum[i] = L; rgb[j] = cr; rgb[j + 1] = cg; rgb[j + 2] = cb;
+   }
   }
 }
 
@@ -790,19 +829,29 @@ function buildLightMaskNow() {
   return any;
 }
 
-// draw(frame) renders every cell. (Selected text is drawn by the page itself, on its own overlay canvas.)
-let lastFrame = 0;
-function draw(frame) {
-  px32.fill(0);
+// draw(frame) brings the picture up to date, redrawing only the letters that changed. With touchedOnly it looks no further
+// than the letters the mouse is acting on, which is quick enough to do on every screen refresh.
+// (Selected text is drawn by the page itself, on its own overlay canvas.)
+let lastFrame = 0, blendBg = "", bgBits = 0;
+const mixRB = new Float64Array(257), mixG = new Float64Array(257);   // the background's share of a pixel, by how solid the ink is
+function draw(frame, touchedOnly = false) {
   lastFrame = frame;
+  const bg = hex(settings.bg), bg0 = bg[0], bg1 = bg[1], bg2 = bg[2];
+  if (blendBg !== settings.bg) {
+    const [R, G, B] = bg.map((v) => Math.round(v * 255));
+    blendBg = settings.bg; bgBits = (0xff000000 | (B << 16) | (G << 8) | R) >>> 0; redrawAll = true;
+    for (let a = 0; a <= 256; a++) { mixRB[a] = ((B << 16) | R) * (256 - a) + 0x800080; mixG[a] = G * (256 - a) + 0x80; }
+  }
+  if (redrawAll) { px32.fill(bgBits); shown.fill(-1); touchedOnly = false; }
   const useLight = buildLightMask(), LA = clamp(settings.lightAmount);
+  const every = redrawAll || useLight || FADE < 1;             // look at every letter, not only the ones marked as changed
+  redrawAll = false;
   const edgeSeed = 7001 + Math.floor(frame / Math.max(1, settings.edgeFlicker | 0)), edgeCut = clamp(settings.edgeChance) * 1000;
   const lightLvl = Math.max(1, Math.min(BCOV.length - 1, settings.lightLevel | 0));
-  const fidx = Math.floor(frame / Math.max(1, settings.flicker)), B0 = settings.bright, PA = clamp(settings.paper);
-  const bg = hex(settings.bg);
+  const fidx = Math.floor(frame / Math.max(1, settings.flicker)), B0 = settings.bright;
   const maxCov = BCOV[BCOV.length - 1], minCov = BCOV[1] * 0.45, topLvl = BCOV.length - 1;
   const lgo = !!settings.lightGroundOnly, edgeKeep = 1 - LA * clamp(settings.edgeAmount), coreKeep = 1 - LA;
-  const bg0 = bg[0], bg1 = bg[1], bg2 = bg[2];
+  const pY = luma(bg0, bg1, bg2), light = pY > 0.5, roomDown = Math.max(pY, 1e-3), roomUp = Math.max(1 - pY, 1e-3);
   // sky twinkle: each cell's offset into the flicker cycle (only changes with skyFlicker / skyGroups)
   const sf = Math.max(0, settings.skyFlicker | 0), ng = Math.max(0, settings.skyGroups | 0);
   if (skyPhaseKey !== sf + "|" + ng + "|" + N) {
@@ -811,41 +860,49 @@ function draw(frame) {
       // each cell joins a random group; groups' change moments are spread evenly across the cycle
       skyPhase[r * COLS + c] = ng ? Math.floor((hash3(r, c, 9) % ng) * sf / ng) : hash3(r, c, 5) % (sf || 1);
   }
-  const touched = hot && settings.letters;
-  for (let i = 0, r = 0, c = 0; i < N; i++, c++) {
-    if (c === COLS) { c = 0; r++; }
-    const j = i * 3, ht = touched ? heat[i] : 0, sv = shoved ? shove[i] : 0;
-    const sh = (1 + 0.5 * (lum[i] - 0.55)) * B0;              // lum is now just local shading
-    let tr = bg0 + (rgb[j] * sh - bg0) * FADE, tg = bg1 + (rgb[j + 1] * sh - bg1) * FADE, tb = bg2 + (rgb[j + 2] * sh - bg2) * FADE;
+  // thrown letters land on their neighbours, so the whole patch they can reach (now and last time) is wiped and redrawn
+  const patch = join(thrown, wasThrown), { lo, hi } = wasReach;
+  if (patch) for (let r = patch[0]; r <= patch[1]; r++) {
+    if (thrown) { lo[r] = Math.min(lo[r], reach.lo[r]); hi[r] = Math.max(hi[r], reach.hi[r]); }
+    if (hi[r] >= 0) for (let y = r * CH; y < (r + 1) * CH; y++) px32.fill(bgBits, y * W + lo[r] * CW, y * W + (hi[r] + 1) * CW);
+  }
+  const box = touchedOnly ? join(patch, drawBox) : [0, ROWS - 1, 0, COLS - 1];
+  drawBox = hotBox;                                            // letters whose colour is fading still need a look next time
+  if (!box) return;
+  const [r0, r1, c0, c1] = box;
+  for (let r = r0; r <= r1; r++) for (let c = c0, i = r * COLS + c0; c <= c1; c++, i++) {
+    const inPatch = c >= lo[r] && c <= hi[r], ht = heat[i], sv = shove[i];
+    // which shuffle of the glyphs this letter is on. Sky: slow, staggered twinkle instead of whole-sky jumps; touched: quick
+    const gidx = ht > 0 || sv > 0.04 || sv < -0.04 ? 100000 + (frame >> 1) : isSky[i] ? (sf ? Math.floor((frame + skyPhase[i]) / sf) : 0) : fidx;
+    if (inPatch) shown[i] = -1;
+    else if (!every && !dirty[i] && shownG[i] === gidx) continue;
+    dirty[i] = 0; shownG[i] = gidx;
+    const j = i * 3, sh = (1 + 0.5 * (lum[i] - 0.55)) * B0;    // lum is now just local shading
+    const tr = bg0 + (rgb[j] * sh - bg0) * FADE, tg = bg1 + (rgb[j + 1] * sh - bg1) * FADE, tb = bg2 + (rgb[j + 2] * sh - bg2) * FADE;
     // behind marked text: thinner glyphs, paler colour. Core cells are always pale; edge cells flicker in and out.
     const lm = useLight && !(lgo && isSky[i]) ? lightMask[i] : 0;
     const lit = lm === 2 || (lm === 1 && hash3(r, c, edgeSeed) % 1000 < edgeCut);
     const keep = lit ? (lm === 2 ? coreKeep : edgeKeep) : 1;
-    // tinted paper: the cell's backdrop already carries part of the colour, glyphs supply the rest
-    let P0 = bg0, P1 = bg1, P2 = bg2;
-    if (PA > 0) {
-      P0 += (tr - bg0) * PA; P1 += (tg - bg1) * PA; P2 += (tb - bg2) * PA;
-      const q = i * 4; ppx[q] = P0 * 255; ppx[q + 1] = P1 * 255; ppx[q + 2] = P2 * 255; ppx[q + 3] = 255;
+    const y = 0.2126 * tr + 0.7152 * tg + 0.0722 * tb;
+    const need = y < pY ? (pY - y) / roomDown : (y - pY) / roomUp;   // coverage needed
+    const home = (r * CH) * W + c * CW, was = shown[i];
+    if (need < minCov || (lit && keep <= 0)) {                 // blank
+      if (was >= 0) { const off = INK[was].off; for (let k = 0; k < off.length; k++) px32[home + off[k]] = bgBits; shown[i] = -1; }
+      continue;
     }
-    const y = 0.2126 * tr + 0.7152 * tg + 0.0722 * tb, pY = 0.2126 * P0 + 0.7152 * P1 + 0.0722 * P2, light = pY > 0.5;
-    const need = Math.abs(y - pY) / (y < pY ? Math.max(pY, 1e-3) : Math.max(1 - pY, 1e-3));   // coverage needed
-    if (need < minCov || (lit && keep <= 0)) continue;
     let level = 1;
     while (level < topLvl && BCOV[level] < need) level++;
     if (lit && level > lightLvl) level = lightLvl;
     const cov = Math.max(BCOV[level], Math.min(need, maxCov));
-    let gidx = fidx;
-    if (isSky[i]) gidx = sf ? Math.floor((frame + skyPhase[i]) / sf) : 0;   // sky: slow, staggered twinkle instead of whole-sky jumps
     if (ht > 0.3) level = isSky[i] ? Math.max(level, 4) : Math.min(level, 3);   // petals are heavier letters, sky is thin ones
-    if (ht > 0 || sv > 0.04 || sv < -0.04) gidx = 100000 + (frame >> 1);     // touched letters shuffle quickly
     const ch = START[level] + hash3(r, c, gidx) % COUNT[level];
     // scale all channels together (clamping each one alone would skew the hue, e.g. sky blue -> navy)
-    const dr = tr - P0, dg = tg - P1, db = tb - P2;
+    const dr = tr - bg0, dg = tg - bg1, db = tb - bg2;
     let sc = 1 / cov;
-    if (dr < -1e-6) sc = Math.min(sc, -P0 / dr); else if (dr > 1e-6) sc = Math.min(sc, (1 - P0) / dr);
-    if (dg < -1e-6) sc = Math.min(sc, -P1 / dg); else if (dg > 1e-6) sc = Math.min(sc, (1 - P1) / dg);
-    if (db < -1e-6) sc = Math.min(sc, -P2 / db); else if (db > 1e-6) sc = Math.min(sc, (1 - P2) / db);
-    let gr = P0 + dr * sc, gg = P1 + dg * sc, gb = P2 + db * sc;
+    if (dr < -1e-6) sc = Math.min(sc, -bg0 / dr); else if (dr > 1e-6) sc = Math.min(sc, (1 - bg0) / dr);
+    if (dg < -1e-6) sc = Math.min(sc, -bg1 / dg); else if (dg > 1e-6) sc = Math.min(sc, (1 - bg1) / dg);
+    if (db < -1e-6) sc = Math.min(sc, -bg2 / db); else if (db > 1e-6) sc = Math.min(sc, (1 - bg2) / db);
+    let gr = bg0 + dr * sc, gg = bg1 + dg * sc, gb = bg2 + db * sc;
     if (!lit && light && need > cov && y < 0.4) {                     // dark foliage/flowers on light paper: lean on saturation
       // light gaps wash colours out, so push the glyph toward a fully saturated version of the hue
       const mx = Math.max(tr, tg, tb, 1e-3), mn = Math.min(tr, tg, tb), sp = 0.65 / (mx - mn + 1e-3);
@@ -861,45 +918,28 @@ function draw(frame) {
       const set = isSky[i] ? TOUCH_SKY : TOUCH_FIELD, to = set[hash3(r >> 1, c >> 2, 62) % set.length], k = Math.min(1, ht * 1.6);
       gr += (to[0] - gr) * k; gg += (to[1] - gg) * k; gb += (to[2] - gb) * k;
     }
-    const pr = gr * 255 | 0, pg = gg * 255 | 0, pb = gb * 255 | 0;
-    const rgbBits = (pb << 16) | (pg << 8) | pr;
-    let o0 = (r * CH) * W + c * CW;
+    const rb = ((gb * 255 | 0) << 16) | (gr * 255 | 0), g8 = gg * 255 | 0, bits = rb | (g8 << 8);
+    let o0 = home;
     if (sv) {                                                  // thrown straight away from the mouse (or, springing back, a little past home)
       const far = sv * settings.dragScatter * (10 + hash3(r, c, 64) % 26);
       const x = Math.min(W - CW, Math.max(0, Math.round(c * CW + shoveX[i] * far))), yy = Math.min(H - CH, Math.max(0, Math.round(r * CH + shoveY[i] * far)));
       o0 = yy * W + x;
+    } else {
+      if (was === ch && shownBits[i] === bits) continue;       // already on screen
+      if (was >= 0 && was !== ch) { const off = INK[was].off; for (let k = 0; k < off.length; k++) px32[home + off[k]] = bgBits; }
+      shown[i] = ch; shownBits[i] = bits;
     }
-    const g = INK[ch], off = g.off, ga = g.a;
-    for (let k = 0; k < off.length; k++) px32[o0 + off[k]] = ga[k] | rgbBits;   // alpha = glyph coverage
-  }
-  actx.putImageData(img, 0, 0);
-  if (!(PA > 0) && !(settings.glow > 0)) {
-    // plain background: paint the background colour, then the glyphs.
-    // (Keep the visible canvas opaque: leaving the gaps transparent over a CSS background makes the browser blend
-    // the soft glyph edges itself, and the colours come out noticeably washed out.)
-    ctx.fillStyle = settings.bg; ctx.fillRect(0, 0, W, H);
-    ctx.drawImage(ascii, 0, 0);
-    return;
-  }
-  ctx.fillStyle = settings.bg; ctx.fillRect(0, 0, W, H);
-  if (PA > 0) {                                                // soft, blurred colour wash behind the glyphs
-    pctx.putImageData(pimg, 0, 0);
-    ctx.imageSmoothingEnabled = true; ctx.drawImage(paperCv, 0, 0, W, H);
-  }
-  ctx.drawImage(ascii, 0, 0);
-  if (settings.glow > 0) {                                     // bloom: downsample, then add back blurred
-    let src = ascii;
-    for (const g of glows) {
-      const gx = g.getContext("2d");
-      gx.imageSmoothingEnabled = true; gx.clearRect(0, 0, g.width, g.height);
-      gx.drawImage(src, 0, 0, g.width, g.height); src = g;
+    const { off, a } = INK[ch];                                // ink over background, mixed here so the canvas stays opaque
+    for (let k = 0; k < off.length; k++) {
+      const v = a[k];
+      px32[o0 + off[k]] = 0xff000000 | ((rb * v + mixRB[v]) >>> 8 & 0xff00ff) | ((g8 * v + mixG[v]) & 0xff00);
     }
-    ctx.save();
-    ctx.globalCompositeOperation = luma(bg[0], bg[1], bg[2]) > 0.5 ? "multiply" : "lighter";       // dark ink bleeds on light paper
-    ctx.globalAlpha = Math.min(1, settings.glow) * (luma(bg[0], bg[1], bg[2]) > 0.5 ? 0.5 : 1);
-    ctx.imageSmoothingEnabled = true; ctx.drawImage(glows[2], 0, 0, W, H);
-    ctx.restore();
   }
+  if (patch) {                                                 // remember this patch, to wipe it next time
+    wasThrown = thrown;
+    if (thrown) { lo.set(reach.lo); hi.set(reach.hi); } else { lo.fill(COLS); hi.fill(-1); }
+  }
+  ctx.putImageData(img, 0, 0, c0 * CW, r0 * CH, (c1 - c0 + 1) * CW, (r1 - r0 + 1) * CH);
 }
 
 // ================================================================ run
@@ -935,18 +975,22 @@ if (env.once) {                                                // a single still
 }
 setup();
 const raf = typeof requestAnimationFrame === "function" ? requestAnimationFrame : (cb) => setTimeout(() => cb(performance.now()), 1000 / 60);
-let lastDraw = -1e9, ready = false, introStart = 0, framesDrawn = 0;
+let lastDraw = -1e9, cost = 20, ready = false, introStart = 0, framesDrawn = 0;
 function tick(now) {
-  if (now - lastDraw >= 1000 / FPS - 2) {
+  // the whole scene moves at FPS (a bit faster in the mouse's wind, if this device keeps up); touched letters on every refresh
+  if (now - lastDraw >= 1000 / (windOn && cost < 14 ? 30 : FPS) - 2) {
+    const began = performance.now();
     lastDraw = now;
     const t = (Date.now() - env.visitStart) / 1000;
     // the fade-in's clock starts at the first frame actually drawn (building the field can take a good part of a
     // second, and a clock started at page load would have the fade mostly over before anything appeared)
     if (env.playIntro) { if (!introStart) introStart = Date.now(); FADE = smoothstep(0, 1.2, (Date.now() - introStart) / 1000); }
     coolLetters(); scene(t); draw(Math.floor(t * FPS));
+    cost += (performance.now() - began - cost) * 0.1;
     if (!ready) { ready = true; notify({ type: "ready" }); }
     if (env.saveFrames && FADE >= 1 && ++framesDrawn % 12 === 1) { const data = saveFrame(); notify({ type: "frame", cols: COLS, night: !!settings.night, data }, [data.buffer]); }
   }
+  else if (hot || shoved || mouse) { coolLetters(); draw(Math.floor((Date.now() - env.visitStart) / 1000 * FPS), true); }
   if (!REDUCED) raf(tick);
 }
 const still = () => draw(lastFrame);                           // reduced motion: redraw only when something changed
@@ -977,11 +1021,12 @@ function handle(m) {
   } else if (m.type === "press") {
     blot = Math.random() * 500;
     mouse = { x: m.x * WU, y: m.y * ROWS, down: true };
-    if (heat) touch(mouse.x, mouse.y, mouse.x, mouse.y, true);
+    if (heat) touch(mouse.x, mouse.y, mouse.x, mouse.y, true, 1);   // one wide kick; after that only the normal size is held, so the rest springs home as after a click
   } else if (m.type === "leave") {
     mouse = null;
   } else if (m.type === "settings") {
     Object.assign(settings, m.settings);
+    redrawAll = true; src.fill(-1);
     if (REDUCED && "night" in m.settings) scene(5, false);
     if (REDUCED) still();
   }
@@ -1065,13 +1110,18 @@ window.asciiField = new Proxy(settings, {
 // ---- wind: tell the scene where the mouse (or a dragged finger) went, as fractions of the whole picture
 if (frameEl && !REDUCED) {
   frameEl.style.touchAction = "pan-y pinch-zoom";              // sideways drags blow the field; up and down still scrolls
-  let last = null;
+  let last = null, spot = null;                                // spot: where the picture is on screen, measured again only after it may have moved
   const at = (e) => {
-    const b = view.getBoundingClientRect(), ratio = viewW() / viewH();
-    const w = Math.max(b.width, b.height * ratio), h = w / ratio;   // object-fit: cover, so part may be cropped away
-    const crop = parseFloat(getComputedStyle(view).objectPosition) / 100;
-    return { x: (e.clientX - b.left - (b.width - w) * crop) / w, y: (e.clientY - b.top - (b.height - h) / 2) / h, time: e.timeStamp };
+    if (!spot) {
+      const b = view.getBoundingClientRect(), ratio = viewW() / viewH();
+      const w = Math.max(b.width, b.height * ratio), h = w / ratio;   // object-fit: cover, so part may be cropped away
+      spot = { x: b.left + (b.width - w) * parseFloat(getComputedStyle(view).objectPosition) / 100, y: b.top + (b.height - h) / 2, w, h };
+    }
+    return { x: (e.clientX - spot.x) / spot.w, y: (e.clientY - spot.y) / spot.h, time: e.timeStamp };
   };
+  const moved = () => { spot = null; };
+  addEventListener("resize", moved); addEventListener("scroll", moved, { passive: true });
+  if (window.ResizeObserver) { const ro = new ResizeObserver(moved); ro.observe(frameEl); ro.observe(document.body); }
   addEventListener("pointermove", (e) => {
     const p = at(e), out = p.x < -0.1 || p.x > 1.1 || p.y < -0.2 || p.y > 1.2;
     if (last && !out && p.time - last.time < 200) send({ type: "wind", x0: last.x, y0: last.y, x1: p.x, y1: p.y, ms: p.time - last.time, down: !!(e.buttons & 1) });
@@ -1286,6 +1336,7 @@ const canOffscreen = () => {
   try { return !!SCRIPT_URL && typeof Worker !== "undefined" && "transferControlToOffscreen" in view && !!new OffscreenCanvas(1, 1).getContext("2d"); }
   catch (e) { return false; }
 };
+const start = () => {
 if (canOffscreen()) {
   try {
     // start the worker first, so it builds the field while the page draws its stand-in
@@ -1316,6 +1367,11 @@ if (canOffscreen()) {
   } catch (e) { worker = null; }
 }
 if (!worker) runHere();
+};
+// If the browser is getting this page ready before it's been clicked, the picture can be drawn ahead of time too,
+// unless it's going to fade in: that should start when the visitor arrives.
+if (document.prerendering && playIntro) document.addEventListener("prerenderingchange", start, { once: true });
+else start();
 
 // ---- keep everything up to date
 const once = (fn) => { let queued = false; return () => { if (queued) return; queued = true; requestAnimationFrame(() => { queued = false; fn(); }); }; };

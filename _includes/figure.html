@@ -11,7 +11,7 @@
 {%- assign src = include.src -%}
 {%- unless src contains '/' -%}{%- assign src = '/assets/images/' | append: src -%}{%- endunless -%}
 <figure class="figure{% if include.keep_colors %} keep-colors{% endif %}">
-  <img src="{{ src | relative_url }}" alt="{{ include.alt | escape }}" width="{{ include.width | default: 300 }}"{% if include.height %} height="{{ include.height }}"{% endif %} decoding="async">
+  <img src="{{ src | relative_url }}" alt="{{ include.alt | escape }}" width="{{ include.width | default: 300 }}"{% if include.height %} height="{{ include.height }}"{% endif %} decoding="async" fetchpriority="high">
   {%- if include.caption %}
   <figcaption>{{ include.caption }}</figcaption>
   {%- endif %}
