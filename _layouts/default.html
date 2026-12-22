@@ -128,5 +128,18 @@
   <script src="{{ '/assets/js/field-background.js' | relative_url }}?v={{ site.time | date: '%s' }}"></script>
   {%- endunless %}
   <div id="ascii-ready" hidden></div>
+  <!-- visitor counts (no cookies): see them at https://nimchips.goatcounter.com. Previews on your own computer aren't counted -->
+  <!-- links like /?ref=resume show where a visit came from; once it's counted, the tag is removed from the address bar -->
+  <script>
+    function clearRef() {
+      // opened in a background tab, or loaded early: the visit is only counted once the page is on screen, so wait for that too
+      if (document.visibilityState !== "visible") return document.addEventListener("visibilitychange", clearRef, { once: true });
+      const url = new URL(location.href);
+      if (!url.searchParams.has("ref")) return;
+      url.searchParams.delete("ref");
+      history.replaceState(history.state, "", url);
+    }
+  </script>
+  <script data-goatcounter="https://nimchips.goatcounter.com/count" async src="https://gc.zgo.at/count.js" onload="clearRef()" onerror="clearRef()"></script>
 </body>
 </html>
