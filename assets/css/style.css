@@ -102,6 +102,11 @@ h1, h2, h3, h4, h5, h6, .site-title, .site-nav a, .project-list a {
 .content figure { margin: 1.5em 0; }
 .content figcaption { color: var(--muted); font-size: var(--size-small); line-height: 1.4; margin-top: 0.4em; }
 .content audio { max-width: 100%; }
+/* tables in posts: a thin line under each row, a stronger one under the headings */
+.content table { width: 100%; margin: 1.5em 0; border-collapse: collapse; font-size: var(--size-small); line-height: 1.4; }
+.content th, .content td { padding: 0.5em 1.25em 0.5em 0; text-align: left; vertical-align: baseline; border-bottom: 1px solid color-mix(in srgb, var(--ink) 20%, transparent); }
+.content th { border-bottom-color: var(--ink); }
+.content th:last-child, .content td:last-child { padding-right: 0; }
 /* _includes/figure.html and the audio demo on project pages */
 .content .figure { text-align: center; }
 .content .audio-demo { text-align: center; margin: 3em 0; }
@@ -133,6 +138,7 @@ h1, h2, h3, h4, h5, h6, .site-title, .site-nav a, .project-list a {
   }
   .site-title { font-size: 2rem; }
   .site-nav a { margin: 0 0.7rem; }
+  .content th, .content td { padding-right: 0.75em; }
 }
 
 /* Over the grass and flowers, the animation also draws paler characters right around every letter
