@@ -50,7 +50,7 @@ This gives two questions: (1) does JEPA learn this latent space and predictor th
 
 ### Methodology
 
-I trained two action-conditioned JEPAs on $S_4$: one trained by letting each element be a random 50-dimensional vector and another trained by having several images of cubes representing the orientation for each element (since $S_4$ is isomorphic to the rotational symmetries of a cube), with each image having slight variations like camera angle, size, lighting, etc. (similar to MNIST but for the rotational symmetries of a cube).
+For the main experiments, I trained two action-conditioned JEPAs on $S_4$: one trained by letting each element be a random 50-dimensional vector and another trained by having several images of cubes representing the orientation for each element (since $S_4$ is isomorphic to the rotational symmetries of a cube), with each image having slight variations like camera angle, size, lighting, etc. (similar to MNIST but for the rotational symmetries of a cube).
 
 {% include figure.html src="cube_examples.svg" width="640" height="380" keep_colors=true alt="Grid of cube images: four rows, one per element of S4, with six varied images of the same cube orientation in each row" caption="
 Sample training images; each row is an element of $S_4$ shown as a cube orientation
@@ -58,7 +58,7 @@ Sample training images; each row is an element of $S_4$ shown as a cube orientat
 
 I used an MLP encoder for the model trained on vectors and a CNN encoder for the model trained on images, both with a 16-dimensional latent space $(d=16)$ and an MLP predictor. The loss is the prediction error with [VICReg](https://arxiv.org/abs/2105.04906){:target="_blank"} to prevent the latents from collapsing to a single point.
 
-For both models, I trained on 20 random seeds with a quarter of the $24\times24$ state-action pairs reserved for evaluation.
+For both models, I trained on 20 random seeds with a quarter of the $24\times24$ state-action pairs reserved for evaluation. As a baseline, I also trained on shuffled cube images where the images were the same but the labels for each orientation randomly assigned.
 
 ### Results
 
@@ -70,7 +70,7 @@ which is the same form mentioned before where
 
 $$z_g \rho(a) = z_{ga} \text{ and } f(z_g, a) = z_g \rho(a).$$
 
-When trained on vectors, 18/20 seeds were able to achieve over 95% accuracy on the evaluation set and in 13/20, fitting these matrices explained over 99% of the variance for both the latents and the predictor.
+When trained on vectors, 18/20 seeds were able to achieve over 95% accuracy on the evaluation set and in 12/20, fitting these matrices explained over 99% of the variance for both the latents and the predictor.
 
 Training on images was slightly different; 18/20 seeds achieved over 95% accuracy on the evaluation set but none had matrices explaining over 99% of the variance. However, of the 16 latent dimensions, depending on the seed, between 5 and 14 of them would fit a representation almost exactly. In 16/20 seeds, the model achieved over 95% accuracy and removing these dimensions that didn't fit a representation did not affect the accuracy on the evaluation set.
 
@@ -93,10 +93,13 @@ A representation is faithful if it has a distinct matrix for each element. Decom
 |---|---|---|
 | Vectors | 11/20 | 9/20 |
 | Cube images | 0/20 | 20/20 |
+| Shuffled cube images | 15/20 | 5/20 |
 
 With a vector representing each state, the model is split between learning $T$ and $T'$ but trained on images it consistently learns $T'$ over $T$. 
 
-Since an image of a cube is determined by the direction each of the six faces points, which the rotations permutes, by computing the characters it follows that this decomposes into $\text{trivial}\oplus E\oplus T'.$ In comparison, for the regular representation of $S_4$, we have the usual decomposition into $\text{trivial}\oplus\text{sign} \oplus 2E \oplus 3T \oplus 3T'.$ This suggests that models tend towards learning irreps that are present in the input representation.
+Since an image of a cube is determined by the direction each of the six faces points, which the rotations permutes, by computing the characters it follows that this decomposes into $\text{trivial}\oplus E\oplus T'.$ In comparison, for the regular representation of $S_4$, we have the usual decomposition into $\text{trivial}\oplus\text{sign} \oplus 2E \oplus 3T \oplus 3T'.$ 
+
+The images already contained $T'$ over $T$ as even the untrained CNNs prefered $T'$ over $T$ in 20/20 seeds, so to test whether this was what was causing the model to learn $T'$ instead of $T$, I also tested what irreps the models trained on shuffled cubes learned. These models were able to achieve similar accuracy (19/20 had over 95% accuracy on the evaluation set) but only 5/20 contained $T'$ over $T$, suggesting that how the input lines up with the group affects which representation is learned.
 
 <div>
 <iframe src="{{ '/assets/site_figures.html' | relative_url }}?fig=vectors&bare"
@@ -112,7 +115,7 @@ When trained on vectors, for this seed, the latent space decomposes into $\text{
   width="100%" height="560" style="display:block; border:0; margin:2em 0"></iframe>
 </div>
 
-When trained on images, the latent space for this seed ended with 88% of the variance lies in the irreps $T'$, $E$, and $\text{sign}$. The remaining 12% lies in the $T$ part, but this isn't a complete copy of $T$ and removing these dimensions did not affect the evaluation set accuracy, suggesting that the model only needs the part of the latent space with the representation $\text{sign}\oplus 2E\oplus 3T'$.
+When trained on images, the latent space for this seed ended with 88% of the variance lies in the irreps $T'$, $E$, and $\text{sign}$. The remaining 12% lies in the $T$ part, but this isn't a complete copy of $T$ and removing these dimensions did not affect the evaluation set accuracy, suggesting that the model only needs the part of the latent space with the representation $\text{sign}\oplus 2E\oplus 3T'$. Although untrained model already contained $T'$ over $T$, the training process added structure to the latent space as no untrained model had a complete copy of $T'$ that fit a representation but 16/20 trained models could use only the part of the latent space that fit a representation and achieve over 95% accuracy.
 
 ### Discussion
 
