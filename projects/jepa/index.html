@@ -1,0 +1,339 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Group Representations in JEPA · Nicholas Chin</title>
+  <!-- Begin Jekyll SEO tag v2.9.1 -->
+<meta name="generator" content="Jekyll v4.4.1" />
+<meta property="og:title" content="Group Representations in JEPA" />
+<meta property="og:locale" content="en_US" />
+<meta name="description" content="JEPA models can learn representation theory (in progress)" />
+<meta name="twitter:description" property="og:description" content="JEPA models can learn representation theory (in progress)" />
+<link rel="canonical" href="https://nicholaschxn.github.io/projects/jepa/" />
+<meta property="og:url" content="https://nicholaschxn.github.io/projects/jepa/" />
+<meta property="og:site_name" content="Nicholas Chin" />
+<meta property="og:type" content="article" />
+<meta property="article:published_time" content="2026-12-26T00:00:00+00:00" />
+<meta property="article:modified_time" content="2026-12-26T00:00:00+00:00" />
+<meta name="twitter:card" content="summary" />
+<meta name="twitter:title" content="Group Representations in JEPA" />
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"BlogPosting","dateModified":"2026-12-26T00:00:00+00:00","datePublished":"2026-12-26T00:00:00+00:00","description":"JEPA models can learn representation theory (in progress)","headline":"Group Representations in JEPA","mainEntityOfPage":{"@type":"WebPage","@id":"https://nicholaschxn.github.io/projects/jepa/"},"url":"https://nicholaschxn.github.io/projects/jepa/"}</script>
+<!-- End Jekyll SEO tag -->
+
+  <link rel="icon" type="image/png" sizes="32x32" href="/assets/favicon/favicon-32x32.png">
+<link rel="icon" type="image/png" sizes="16x16" href="/assets/favicon/favicon-16x16.png">
+<link rel="apple-touch-icon" sizes="180x180" href="/assets/favicon/apple-touch-icon.png">
+<link rel="manifest" href="/assets/favicon/site.webmanifest">
+
+  <!-- start fetching the title and body fonts right away, so your name doesn't blink and the text doesn't swap fonts while they load -->
+  <link rel="preload" href="/assets/fonts/swansea/swansea-bold.ttf" as="font" type="font/ttf" crossorigin>
+  <link rel="preload" href="/assets/fonts/swansea/swansea.ttf" as="font" type="font/ttf" crossorigin>
+  <link rel="stylesheet" href="/assets/css/style.css?v=1798468673">
+  <link rel="stylesheet" href="/assets/css/framed.css?v=1798468673">
+  <!-- dark mode: runs before the page is drawn, so a dark page never flashes light. The choice is remembered. -->
+  <script>
+    (() => {
+      const root = document.documentElement;
+      const saved = () => { try { return localStorage.getItem("theme") === "dark"; } catch (e) { return false; } };
+      const nightScene = false;   // set in the config
+      const setTheme = (dark) => {
+        root.dataset.theme = dark ? "dark" : "light";
+        root.toggleAttribute("data-night", dark && nightScene);
+      };
+      const apply = (dark) => {
+        setTheme(dark);
+        const b = document.querySelector(".theme-toggle");
+        if (b) b.setAttribute("aria-pressed", dark);
+        // the photo is drawn by field-background.js, so tell it: new background, day or night scene
+        if (window.asciiField) {
+          window.asciiField.bg = getComputedStyle(root).getPropertyValue("--photo-bg").trim();
+          window.asciiField.night = dark && nightScene ? 1 : 0;
+        }
+      };
+      setTheme(saved());
+      let fade = null;
+      document.addEventListener("click", (e) => {
+        if (!e.target.closest(".theme-toggle")) return;
+        const dark = root.dataset.theme !== "dark";
+        try { localStorage.setItem("theme", dark ? "dark" : "light"); } catch (e) {}
+        // crossfade the whole page, photo included; just switch if the browser can't or the visitor prefers less motion
+        if (!document.startViewTransition || matchMedia("(prefers-reduced-motion: reduce)").matches) return apply(dark);
+        root.classList.add("theme-fade");
+        const t = fade = document.startViewTransition(() => apply(dark));
+        t.ready.catch(() => {});                                // a quick second click cuts the first fade short
+        t.finished.finally(() => { if (fade === t) root.classList.remove("theme-fade"); });
+      });
+      document.addEventListener("DOMContentLoaded", () => apply(root.dataset.theme === "dark"));
+      addEventListener("pageshow", (e) => { if (e.persisted) apply(saved()); });   // came back with the Back button
+      document.addEventListener("prerenderingchange", () => apply(saved()));       // this page was loaded early; the theme may have changed since
+    })();
+  </script>
+  <!-- don't show the page until the background has drawn its first frame (avoids a white flash between pages) -->
+  <link rel="expect" href="#ascii-ready" blocking="render">
+  <!-- open other pages instantly: the menu's pages (a few KB each) are downloaded in advance, and hovering or pressing any
+       link gets that whole page ready -->
+  <script type="speculationrules">
+  {
+    "prefetch": [{ "urls": ["/", "/about/", "/projects/"], "eagerness": "immediate" }],
+    "prerender": [{ "where": { "and": [{ "href_matches": "/*" }, { "not": { "href_matches": "/assets/*" } }, { "not": { "selector_matches": "[target=_blank]" } }] }, "eagerness": "eager" }]
+  }
+  </script>
+  <!-- the same idea for browsers without that (Safari, Firefox): download the page as soon as its link is hovered or touched -->
+  <script>
+    if (!(HTMLScriptElement.supports && HTMLScriptElement.supports("speculationrules"))) {
+      const got = new Set([location.pathname]);
+      const early = (e) => {
+        const a = e.target.closest && e.target.closest("a[href]");
+        if (!a || a.target === "_blank" || a.origin !== location.origin || a.pathname.startsWith("/assets/") || got.has(a.pathname)) return;
+        got.add(a.pathname);
+        fetch(a.href).catch(() => {});                          // kept in the browser's cache, where the click finds it
+      };
+      for (const type of ["pointerover", "touchstart", "focusin"]) document.addEventListener(type, early, { passive: true });
+    }
+  </script>
+  <script>
+    window.MathJax = { tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], processEscapes: true } };
+  </script>
+  <script async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-chtml.js"></script>
+</head>
+<body>
+  <header class="site-header">
+    <a class="site-title" href="/">Nicholas Chin</a>
+    <nav class="site-nav"><a href="/about/">About</a><a href="/projects/" class="active" aria-current="page">Projects</a><span class="nav-social"><a href="https://github.com/nicholaschxn" target="_blank" rel="noopener" aria-label="GitHub"><svg class="icon" viewBox="0 0 496 512" aria-hidden="true" focusable="false"><path fill="currentColor" d="M165.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6zm-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3zm44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9zM244.8 8C106.1 8 0 113.3 0 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C428.2 457.8 496 362.9 496 252 496 113.3 383.5 8 244.8 8zM97.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1zm-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7zm32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1zm-11.4-14.7c-1.6 1-1.6 3.6 0 5.9 1.6 2.3 4.3 3.3 5.6 2.3 1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2z"/></svg></a><a href="https://www.linkedin.com/in/nicholasmchin" target="_blank" rel="noopener" aria-label="LinkedIn"><svg class="icon" viewBox="0 0 448 512" aria-hidden="true" focusable="false"><path fill="currentColor" d="M416 32H31.9C14.3 32 0 46.5 0 64.3v383.4C0 465.5 14.3 480 31.9 480H416c17.6 0 32-14.5 32-32.3V64.3c0-17.8-14.4-32.3-32-32.3zM135.4 416H69V202.2h66.5V416zm-33.2-243c-21.3 0-38.5-17.3-38.5-38.5S80.9 96 102.2 96c21.2 0 38.5 17.3 38.5 38.5 0 21.3-17.2 38.5-38.5 38.5zm282.1 243h-66.4V312c0-24.8-.5-56.7-34.5-56.7-34.6 0-39.9 27-39.9 54.9V416h-66.4V202.2h63.7v29.2h.9c8.9-16.8 30.6-34.5 62.9-34.5 67.2 0 79.7 44.3 79.7 101.9V416z"/></svg></a><button type="button" class="theme-toggle" aria-label="Dark mode" aria-pressed="false"><svg class="icon" viewBox="0 0 512 512" aria-hidden="true" focusable="false"><path fill="currentColor" d="M448 256c0-106-86-192-192-192l0 384c106 0 192-86 192-192zM0 256a256 256 0 1 1 512 0A256 256 0 1 1 0 256z"/></svg></button></span>
+</nav>
+
+  </header>
+  <main class="content">
+    <article class="post" data-ascii-light>
+  <p class="back"><a href="/projects/"><span aria-hidden="true">←</span> Projects</a></p>
+  <h2 class="post-title">Group Representations in JEPA</h2>
+  <p class="post-date">December 26, 2026</p>
+  <p><em>[paper in progress]</em></p>
+
+<h3 id="overview">Overview</h3>
+
+<p>Joint-embedding predictive architectures (JEPAs) learn by predicting in the latent space rather than the observation space, but the structure of the latent space and what the predictor learns are often unclear.</p>
+
+<p>Group theory gives an interesting setting to study what JEPA learns: I trained an action-conditioned JEPA on a group (specifically the <a href="https://en.wikipedia.org/wiki/Symmetric_group" target="_blank">symmetric group</a> $S_4$) so that an encoder maps each state $g\in S_4$ to a latent $z_g\in \mathbb{R}^d$, then the predictor $f$ takes a latent $z_g$ and action $a\in S_4$ and outputs $f(z_g, a)\in \mathbb{R}^d$, where the predictor is trained so that $f(z_g, a)$ approximates $z_{ga}$ (the latent of $ga$).</p>
+
+<figure class="figure">
+  <img src="/assets/images/jepa_diagram.svg" alt="JEPA with group actions: g and ga are encoded, the predictor takes z_g and action a, and its output is compared with z_ga" width="480" height="368" decoding="async" fetchpriority="high" />
+  <figcaption>
+Action-conditioned JEPA on $S_4$ trained to minimize prediction error
+</figcaption>
+</figure>
+
+<p>A JEPA model trained on this is interesting because <a href="https://en.wikipedia.org/wiki/Representation_theory" target="_blank">representation theory</a> gives a natural notion of what the latent space and predictor should be. For some background, representation theory is a branch of math that gives a way to describe groups in terms of linear transformations.</p>
+
+<p>Specifically, for any group $G$, a representation of $G$ is a homomorphism $\phi:G\to GL(V)$ that maps each element $g\in G$ to an invertible linear transformation $T\in GL(V)$.</p>
+
+<p>Representation theory gives a useful perspective to look at this problem because if we set our vector space to $V=\mathbb{R}^d$, then every element $g\in S_4$ has a real valued matrix representation.</p>
+
+<p>Going back to our JEPA problem, using representation theory, there’s a natural idea of what the latent space and predictor can be.</p>
+
+<p>Consider any representation $\rho: S_4\to GL(\mathbb{R}^d)$. Letting the latent of the identity $e$ be the vector $z_e$, then for any $g\in S_4$, let the latent $z_g$ be where $\rho(g)$ sends the identity latent, or</p>
+
+<div class="kdmath">$$
+z_g = z_e\rho(g),
+$$</div>
+
+<p>which uniquely determines every latent vector. Since every representation of $S_4$ uniquely decomposes (up to isomorphism) into the direct sum of irreducible representations (irreps), our representation $\rho$ is block diagonal (after a change of basis) so</p>
+
+<div class="kdmath">$$
+\rho(g) \cong \rho_1(g) \oplus \cdots \oplus \rho_k(g).
+$$</div>
+
+<p>Using this fact, the latent space $\mathbb{R}^d$ splits into a direct sum so that</p>
+
+<div class="kdmath">$$
+\mathbb{R}^d = V_1 \oplus \dots \oplus V_k,
+$$</div>
+
+<p>where each component $V_i$ is only transformed by its corresponding irrep.</p>
+
+<p>For the predictor, since $\rho$ is a homomorphism,</p>
+
+<div class="kdmath">$$
+z_g\,\rho(a) = z_e\,\rho(g)\rho(a) = z_e\,\rho(ga) = z_{ga},
+$$</div>
+
+<p>so the predictor we get is $f(z_g, a) = z_g\rho(a),$ which multiplies each latent by the matrix for each action given by the representation.</p>
+
+<p>This gives two questions: (1) does JEPA learn this latent space and predictor that representation theory gives, and (2) if so, what representations does it learn and why?</p>
+
+<h3 id="methodology">Methodology</h3>
+
+<p>For the main experiments, I trained two action-conditioned JEPAs on $S_4$: one trained by letting each element be a random 50-dimensional vector and another trained by having several images of cubes representing the orientation for each element (since $S_4$ is isomorphic to the rotational symmetries of a cube), with each image having slight variations like camera angle, size, lighting, etc. (similar to MNIST but for the rotational symmetries of a cube).</p>
+
+<figure class="figure keep-colors">
+  <img src="/assets/images/cube_examples.svg" alt="Grid of cube images: four rows, one per element of S4, with six varied images of the same cube orientation in each row" width="640" height="380" decoding="async" fetchpriority="high" />
+  <figcaption>
+Sample training images; each row is an element of $S_4$ shown as a cube orientation
+</figcaption>
+</figure>
+
+<p>I used an MLP encoder for the model trained on vectors and a CNN encoder for the model trained on images, both with a 16-dimensional latent space $(d=16)$ and an MLP predictor. The loss is the prediction error with <a href="https://arxiv.org/abs/2105.04906" target="_blank">VICReg</a> to prevent the latents from collapsing to a single point.</p>
+
+<p>For both models, I trained on 20 random seeds with a quarter of the $24\times24$ state-action pairs reserved for evaluation, with evaluation set accuracy measured by having the model predict the result on these held out pairs. As a control, I also trained on shuffled cube images, where the images were the same but the element of $S_4$ for each orientation was randomly assigned.</p>
+
+<h3 id="results">Results</h3>
+
+<p>The trained models can end up learning representations predicted by representation theory. To test this, for each action $a\in S_4$, I fit a matrix so that for every $g\in S_4$,</p>
+
+<div class="kdmath">$$
+z_g M_a \approx z_{ga} \text{ and } f(z_g, a) \approx z_g M_a,
+$$</div>
+
+<p>which is the same form mentioned before where</p>
+
+<div class="kdmath">$$
+z_g \rho(a) = z_{ga} \text{ and } f(z_g, a) = z_g \rho(a).
+$$</div>
+
+<p>When trained on vectors, 18/20 seeds were able to achieve over 95% accuracy on the evaluation set and in 12/20, fitting these matrices explained over 99% of the variance for both the latents and the predictor.</p>
+
+<p>Training on images was slightly different; 18/20 seeds achieved over 95% accuracy on the evaluation set but none had matrices explaining over 99% of the variance. However, of the 16 latent dimensions, depending on the seed, between 5 and 14 of them would fit a representation almost exactly. In 16/20 seeds, the model achieved over 95% accuracy and removing these dimensions that didn’t fit a representation did not affect the accuracy on the evaluation set.</p>
+
+<p>Interestingly, the models learned different irreps depending on the input structure. To determine how much of each irrep a model learned, I split its latents using the characters of $S_4$. First, I subtracted the mean latent which removes the $\text{trivial}$ irrep to get centered latents. Then for each irrep $\rho$ with dimension $d_\rho$ and character $\chi_\rho(a) = \text{tr}\,\rho(a)$, the $\rho$ component of each latent is</p>
+
+<div class="kdmath">$$
+z_g^{(\rho)} = \frac{d_\rho}{24}\sum_{a\in S_4} \chi_\rho(a)\, z_{ga},
+$$</div>
+
+<p>or the standard projection from character theory. This keeps the part of each latent that is transformed by $\rho$ and removes the others, so summing the component from each irrep we get the centered latent $z_g = \sum_\rho z_g^{(\rho)}$. To calculate the share of the variance that each irrep has, we sum over the share of the variance of each irrep for every latent, or</p>
+
+<div class="kdmath">$$
+\text{Variance explained by }\rho = \frac{\sum_g \|z_g^{(\rho)}\|^2}{\sum_g \|z_g\|^2}.
+$$</div>
+
+<p>Since this can be calculated for any latents, the shares can explain how much of each irrep is present but not how well the latents fit each irrep. To determine how much of each irrep fits a representation for each irrep, I used the same matrices $M_a$ as before but measured the fit for each direction in the latent space instead of the whole space.</p>
+
+<p>$S_4$ has five irreps, which can be described using a cube:</p>
+
+<table class="lined">
+  <thead>
+    <tr>
+      <th>Irrep</th>
+      <th>Dimension</th>
+      <th>What it describes</th>
+      <th>Faithful</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>$\text{trivial}$</td>
+      <td>1</td>
+      <td>Nothing (always 1)</td>
+      <td>No</td>
+    </tr>
+    <tr>
+      <td>$\text{sign}$</td>
+      <td>1</td>
+      <td>Is the permutation even or odd</td>
+      <td>No</td>
+    </tr>
+    <tr>
+      <td>$E$</td>
+      <td>2</td>
+      <td>How the cube’s 3 axes are permuted</td>
+      <td>No</td>
+    </tr>
+    <tr>
+      <td>$T$</td>
+      <td>3</td>
+      <td>How the cube’s 4 diagonals are permuted</td>
+      <td>Yes</td>
+    </tr>
+    <tr>
+      <td>$T’$ ($\text{sign}\otimes T$)</td>
+      <td>3</td>
+      <td>The rotation of the cube</td>
+      <td>Yes</td>
+    </tr>
+  </tbody>
+</table>
+
+<p>A representation is faithful if it has a distinct matrix for each element. Decomposing the latent space as the direct sum of irreps, to keep all latent states distinguishable, there needs to be at least one copy of $T$ or $T’$ because $\text{trivial}$, $\text{sign}$, and $E$ can’t distinguish between all states even when combined.</p>
+
+<table>
+  <thead>
+    <tr>
+      <th>Trained on</th>
+      <th>More $T$</th>
+      <th>More $T’$</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>Vectors</td>
+      <td>11/20</td>
+      <td>9/20</td>
+    </tr>
+    <tr>
+      <td>Cube images</td>
+      <td>0/20</td>
+      <td>20/20</td>
+    </tr>
+    <tr>
+      <td>Shuffled cube images</td>
+      <td>15/20</td>
+      <td>5/20</td>
+    </tr>
+  </tbody>
+</table>
+
+<p>With a vector representing each state, the model is split between learning $T$ and $T’$ but trained on images it consistently learns $T’$ over $T$.</p>
+
+<p>Since an image of a cube is determined by the direction each of the six faces points, which the rotations permute, by computing the characters it follows that this decomposes into $\text{trivial}\oplus E\oplus T’.$ In comparison, for the regular representation of $S_4$, we have the usual decomposition into $\text{trivial}\oplus\text{sign} \oplus 2E \oplus 3T \oplus 3T’.$</p>
+
+<p>The images already contained $T’$ over $T$ as even the untrained CNNs preferred $T’$ over $T$ in 20/20 seeds, so to test whether this was what was causing the model to learn $T’$ instead of $T$, I also tested what irreps the models trained on shuffled cubes learned. These models were able to achieve similar accuracy (19/20 had over 95% accuracy on the evaluation set) but only 5/20 contained $T’$ over $T$, suggesting that how the input lines up with the group affects which representation is learned.</p>
+
+<div>
+<iframe src="/assets/site_figures.html?fig=vectors&amp;bare" title="What a vector-trained model learns about cube rotations" width="100%" height="560" style="display:block; border:0; margin:2em 0"></iframe>
+</div>
+
+<p>When trained on vectors, for this seed, the latent space decomposes into $\text{sign}\oplus 3T’$ and 100% of the variance in the latent space is explained by this decomposition. Before training, the latent space is split between $T$ and $T’$ as predicted by the regular representation of $S_4$, but in this case the model converged towards only representing $T’$. Checking the matrix fit for each direction in the latent space and then seeing which irrep each direction belongs to, we can calculate how well each irrep fits the latents. We call an irrep organized if the matrices explain over 99% of the variance in all of its directions.</p>
+
+<div>
+<iframe src="/assets/site_figures.html?fig=images&amp;bare" title="What an image-trained model learns about cube rotations" width="100%" height="560" style="display:block; border:0; margin:2em 0"></iframe>
+</div>
+
+<p>When trained on images, the latent space for this seed ended with 88% of the variance in the irreps $T’$, $E$, and $\text{sign}$. The remaining 12% lies in the $T$ part, but this isn’t a complete copy of $T$ and removing these dimensions did not affect the evaluation set accuracy, suggesting that the model only needs the part of the latent space with the representation $\text{sign}\oplus 2E\oplus 3T’$. Although the untrained model already contained $T’$ over $T$, the training process added structure to the latent space as no untrained model had a complete copy of $T’$ that fit a representation but 16/20 trained models could use only the part of the latent space that fit a representation and achieve over 95% accuracy.</p>
+
+<h3 id="discussion">Discussion</h3>
+
+<p>We saw that JEPA can, but not always, learn a representation of $S_4$ in the latent space without being forced to, and that the representation learned depends on the structure of the input. However, this was only one example and future work could be done on the same question but with larger groups and more modalities.</p>
+
+<h3 id="sources">Sources</h3>
+<ul>
+  <li>Assran, M., Duval, Q., Misra, I., Bojanowski, P., Vincent, P., Rabbat, M., LeCun, Y., &amp; Ballas, N. (2023). <a href="https://arxiv.org/abs/2301.08243" target="_blank">Self-Supervised Learning from Images with a Joint-Embedding Predictive Architecture</a>. CVPR.</li>
+  <li>Bardes, A., Ponce, J., &amp; LeCun, Y. (2022). <a href="https://arxiv.org/abs/2105.04906" target="_blank">VICReg: Variance-Invariance-Covariance Regularization for Self-Supervised Learning</a>. ICLR.</li>
+  <li>Chughtai, B., Chan, L., &amp; Nanda, N. (2023). <a href="https://arxiv.org/abs/2302.03025" target="_blank">A Toy Model of Universality: Reverse Engineering How Networks Learn Group Operations</a>. ICML.</li>
+  <li>Fulton, W., &amp; Harris, J. (1991). <em>Representation Theory: A First Course</em>. Springer.</li>
+  <li>Jha, D., Xie, Y., Yu, B., &amp; Mehra, V. (2026). <a href="https://arxiv.org/abs/2606.01372" target="_blank">BRo-JEPA: Learning Modular Transformations in Latent Space</a>. arXiv preprint.</li>
+  <li>LeCun, Y. (2022). <a href="https://openreview.net/forum?id=BZ5a1r-kVsf" target="_blank">A Path Towards Autonomous Machine Intelligence</a>. OpenReview.</li>
+  <li>Marchetti, G. L., Kunin, D., Myers, A., Acosta, F., &amp; Miolane, N. (2026). <a href="https://arxiv.org/abs/2602.03655" target="_blank">Sequential Group Composition: A Window into the Mechanics of Deep Learning</a>. ICML.</li>
+  <li>Nanda, N., Chan, L., Lieberum, T., Smith, J., &amp; Steinhardt, J. (2023). <a href="https://arxiv.org/abs/2301.05217" target="_blank">Progress Measures for Grokking via Mechanistic Interpretability</a>. ICLR.</li>
+</ul>
+
+</article>
+
+  </main>
+  <div id="ascii-ready" hidden></div>
+  <!-- visitor counts (no cookies): see them at https://nimchips.goatcounter.com. Previews on your own computer aren't counted -->
+  <!-- links like /?ref=resume show where a visit came from; once it's counted, the tag is removed from the address bar -->
+  <script>
+    function clearRef() {
+      // opened in a background tab, or loaded early: the visit is only counted once the page is on screen, so wait for that too
+      if (document.visibilityState !== "visible") return document.addEventListener("visibilitychange", clearRef, { once: true });
+      const url = new URL(location.href);
+      if (!url.searchParams.has("ref")) return;
+      url.searchParams.delete("ref");
+      history.replaceState(history.state, "", url);
+    }
+  </script>
+  <script data-goatcounter="https://nimchips.goatcounter.com/count" async src="https://gc.zgo.at/count.js" onload="clearRef()" onerror="clearRef()"></script>
+</body>
+</html>
