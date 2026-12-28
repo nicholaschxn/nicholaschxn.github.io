@@ -30,7 +30,7 @@ Consider any representation $\rho: S_4\to GL(\mathbb{R}^d)$. Letting the latent 
 
 $$z_g = z_e\rho(g),$$
 
-which uniquely determines every latent vector. Since every representation of $S_4$ uniquely decomposes into the direct sum of irreducible representations (irreps), our representation $\rho$ is block diagonal (after a change of basis) so
+which uniquely determines every latent vector. Since every representation of $S_4$ uniquely decomposes (up to isomorphism) into the direct sum of irreducible representations (irreps), our representation $\rho$ is block diagonal (after a change of basis) so
 
 $$\rho(g) \cong \rho_1(g) \oplus \cdots \oplus \rho_k(g).$$
 
@@ -74,7 +74,16 @@ When trained on vectors, 18/20 seeds were able to achieve over 95% accuracy on t
 
 Training on images was slightly different; 18/20 seeds achieved over 95% accuracy on the evaluation set but none had matrices explaining over 99% of the variance. However, of the 16 latent dimensions, depending on the seed, between 5 and 14 of them would fit a representation almost exactly. In 16/20 seeds, the model achieved over 95% accuracy and removing these dimensions that didn't fit a representation did not affect the accuracy on the evaluation set.
 
-Interestingly, the models learned different irreps depending on the input structure.
+Interestingly, the models learned different irreps depending on the input structure. To determine how much of each irrep a model learned, I split its latents using the characters of $S_4$. First, I subtracted the mean latent which removes the $\text{trivial}$ irrep to get centered latents. Then for each irrep $\rho$ with dimension $d_\rho$ and character $\chi_\rho(a) = \text{tr}\,\rho(a)$, the $\rho$ component of each latent is
+
+$$z_g^{(\rho)} = \frac{d_\rho}{24}\sum_{a\in S_4} \chi_\rho(a)\, z_{ga},$$
+
+or the standard projection from character theory. This keeps the part of each latent that is transformed by $\rho$ and removes the others, so summing the component from each irrep we get the centered latent $z_g = \sum_\rho z_g^{(\rho)}$. To calculate the share of the variance that each irrep has, we sum over the share of the variance of each irrep for every latent, or 
+
+$$\text{Variance explained by }\rho = \frac{\sum_g \|z_g^{(\rho)}\|^2}{\sum_g \|z_g\|^2}.$$
+
+Since this can be calculated for any latents, the shares can explain how much of each irrep is present but not how well the latents fit each irrep. To determine how much of each irrep fits a representation for each irrep, I used the same matrices $M_a$ as before but measured the fit for each direction in the latent space instead of the whole space.
+
 $S_4$ has five irreps, which can be described using a cube:
 
 | Irrep | Dimension | What it describes | Faithful |
@@ -107,7 +116,7 @@ The images already contained $T'$ over $T$ as even the untrained CNNs preferred 
   width="100%" height="560" style="display:block; border:0; margin:2em 0"></iframe>
 </div>
 
-When trained on vectors, for this seed, the latent space decomposes into $\text{sign}\oplus 3T'$ and 100% of the variance in the latent space is explained by this decomposition. Before training, the latent space is split between $T$ and $T'$ as predicted by the regular representation of $S_4$, but in this case the model converged towards only representing $T'$.
+When trained on vectors, for this seed, the latent space decomposes into $\text{sign}\oplus 3T'$ and 100% of the variance in the latent space is explained by this decomposition. Before training, the latent space is split between $T$ and $T'$ as predicted by the regular representation of $S_4$, but in this case the model converged towards only representing $T'$. Checking the matrix fit for each direction in the latent space and then seeing which irrep each direction belongs to, we can calculate how well each irrep fits the latents. We call an irrep organized if the matrices explain over 99% of the variance in all of its directions.
 
 <div>
 <iframe src="{{ '/assets/site_figures.html' | relative_url }}?fig=images&bare"
@@ -115,11 +124,11 @@ When trained on vectors, for this seed, the latent space decomposes into $\text{
   width="100%" height="560" style="display:block; border:0; margin:2em 0"></iframe>
 </div>
 
-When trained on images, the latent space for this seed ended with 88% of the variance in the irreps $T'$, $E$, and $\text{sign}$. The remaining 12% lies in the $T$ part, but this isn't a complete copy of $T$ and removing these dimensions did not affect the evaluation set accuracy, suggesting that the model only needs the part of the latent space with the representation $\text{sign}\oplus 2E\oplus 3T'$. Although untrained model already contained $T'$ over $T$, the training process added structure to the latent space as no untrained model had a complete copy of $T'$ that fit a representation but 16/20 trained models could use only the part of the latent space that fit a representation and achieve over 95% accuracy.
+When trained on images, the latent space for this seed ended with 88% of the variance in the irreps $T'$, $E$, and $\text{sign}$. The remaining 12% lies in the $T$ part, but this isn't a complete copy of $T$ and removing these dimensions did not affect the evaluation set accuracy, suggesting that the model only needs the part of the latent space with the representation $\text{sign}\oplus 2E\oplus 3T'$. Although the untrained model already contained $T'$ over $T$, the training process added structure to the latent space as no untrained model had a complete copy of $T'$ that fit a representation but 16/20 trained models could use only the part of the latent space that fit a representation and achieve over 95% accuracy.
 
 ### Discussion
 
-We saw that JEPA can, but not always, learn a representation of $S_4$ in the latent space without being forced to, and that the representation learnt depends on the structure of the input. However, this was only one example and future work could be done on the same question but with larger groups and more modalities.
+We saw that JEPA can, but not always, learn a representation of $S_4$ in the latent space without being forced to, and that the representation learned depends on the structure of the input. However, this was only one example and future work could be done on the same question but with larger groups and more modalities.
 
 ### Sources
 - Assran, M., Duval, Q., Misra, I., Bojanowski, P., Vincent, P., Rabbat, M., LeCun, Y., & Ballas, N. (2023). [Self-Supervised Learning from Images with a Joint-Embedding Predictive Architecture](https://arxiv.org/abs/2301.08243){:target="_blank"}. CVPR.

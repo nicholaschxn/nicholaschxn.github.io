@@ -1,0 +1,95 @@
+% RVQ-VAE architecture diagram, in the style of jepa_diagram.svg.
+% Rebuild:  latex vae_diagram.tex && dvisvgm --no-fonts --exact-bbox vae_diagram.dvi
+\documentclass[dvisvgm,border=2pt]{standalone}
+\usepackage{amsmath,tikz}
+\usetikzlibrary{arrows.meta}
+
+% ---- colors (same as the JEPA diagram) ----
+\definecolor{ink}{HTML}{111314}
+\definecolor{blue}{HTML}{2F6690}
+\definecolor{teal}{HTML}{3BA99C}
+\definecolor{red}{HTML}{A62C37}
+\definecolor{redtint}{HTML}{F5E6E7}
+\definecolor{beige}{HTML}{F2EFE9}
+\definecolor{bluetint}{HTML}{E6EEF4}
+
+% ---- shared styles ----
+\tikzset{
+  every node/.style={text=ink},
+  flow/.style={draw=ink, line width=1.2pt, -{Triangle[length=7pt,width=6.5pt]}},
+  outline/.style={line width=1.8pt, line join=round},
+  io/.style={circle, outline, draw=ink, fill=beige, minimum size=28pt, inner sep=0pt},
+  op/.style={outline, line width=1.2pt, draw=blue, fill=bluetint, minimum height=22pt,
+             inner sep=0pt, font=\sffamily\fontsize{8}{9}\selectfont},
+  title/.style={font=\sffamily\bfseries\fontsize{9}{11}\selectfont},
+  note/.style={font=\sffamily\fontsize{8}{10}\selectfont},
+}
+
+% \layer{center x}{width}{height}{label}: one upright layer inside a trapezoid
+\newcommand{\layer}[4]{%
+  \node[op, minimum width=#2pt, minimum height=#3pt] at (#1,0) {};
+  \node[note, rotate=-90] at (#1,0) {#4};}
+
+\begin{document}
+\begin{tikzpicture}[x=1pt,y=1pt]
+
+% ---- main row ----
+\node[io] (x) at (14,0) {$x$};
+\node[title] at (14,-24) {Input};
+
+\draw[outline, draw=blue, fill=white] (50,52) -- (140,32) -- (140,-32) -- (50,-52) -- cycle;
+\node[title] at (95,61) {Encoder};
+\layer{64}{15}{84}{Conv1D}
+\layer{83}{13}{76}{ELU}
+\layer{104}{18}{66}{ConvBlock $\times 3$}
+\layer{126}{15}{56}{Conv1D}
+
+\node[outline, draw=red, fill=redtint, minimum width=44pt, minimum height=34pt] (rvq) at (196,0) {RVQ};
+\node[title] at (196,27) {Quantizer};
+\node[note] at (196,-26) {8 codebooks};
+
+\draw[outline, draw=blue, fill=white] (252,32) -- (342,52) -- (342,-52) -- (252,-32) -- cycle;
+\node[title] at (297,61) {Decoder};
+\layer{266}{15}{56}{Conv1D}
+\layer{288}{18}{66}{ConvBlock $\times 3$}
+\layer{309}{13}{76}{ELU}
+\layer{328}{15}{84}{Conv1D}
+
+\node[io] (xhat) at (378,0) {$\hat{x}$};
+\node[title] at (378,-24) {Output};
+
+\draw[flow] (x) -- (50,0);
+\draw[flow] (140,0) -- node[above=2pt] {$z$} (rvq);
+\draw[flow] (rvq) -- node[above=2pt] {$\hat{z}$} (252,0);
+\draw[flow] (342,0) -- (xhat);
+
+% ---- ConvBlock detail ----
+\begin{scope}[shift={(0,-104)}]
+  \node[title] at (68,24) {ConvBlock};
+  \node[op, draw=teal, fill=white, minimum width=38pt] (r) at (37,0) {ResUnit};
+  \node[op, minimum width=38pt] (c) at (95,0) {Conv1D};
+  \draw[flow] (0,0) -- (r);
+  \draw[flow] (r) -- (c);
+  \draw[flow] (c) -- (134,0);
+\end{scope}
+
+% ---- ResUnit detail ----
+\begin{scope}[shift={(168,-104)}]
+  \node[title] at (112,24) {ResUnit};
+  \node[op, minimum width=34pt] (a) at (39,0)  {Conv1D};
+  \node[op, minimum width=24pt] (b) at (82,0)  {ELU};
+  \node[op, minimum width=34pt] (d) at (125,0) {Conv1D};
+  \node[op, minimum width=24pt] (e) at (168,0) {ELU};
+  \node[circle, draw=ink, line width=1.2pt, fill=white, minimum size=12pt, inner sep=0pt] (plus) at (200,0) {};
+  \draw[ink, line width=1pt] (196.5,0) -- (203.5,0) (200,-3.5) -- (200,3.5);
+  \draw[flow] (0,0) -- (a);
+  \draw[flow] (a) -- (b);
+  \draw[flow] (b) -- (d);
+  \draw[flow] (d) -- (e);
+  \draw[flow] (e) -- (plus);
+  \draw[flow] (plus) -- (224,0);
+  \draw[flow, rounded corners=4pt] (8,0) -- (8,-25) -- (200,-25) -- (plus);
+\end{scope}
+
+\end{tikzpicture}
+\end{document}
